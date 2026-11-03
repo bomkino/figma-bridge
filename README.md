@@ -100,6 +100,8 @@ python3 ~/Projects/figma-bridge/figrun.py --file "[Acme] Pitch Deck v1.0" --as "
 | `tests/soak_bridge.py` | `python3 tests/soak_bridge.py [SECONDS]`: misbehaving windows, busy chats and a helper crash. Every promise is checked against what the fake windows actually ran. |
 | `tests/harness.html` | Stands in for Figma to test the real `code.js` and `ui.html` in a browser. Instructions are inside. |
 
+The source lives in the private repo `bomkino/figma-bridge`, cloned at `~/Projects/figma-bridge`. `state/` and `plugin/` hold the token and secret, so git ignores them; the helper re-creates both on start-up.
+
 Settings, as environment variables (rarely needed): `FIGMA_BRIDGE_PORT` (default 38700), `FIGMA_BRIDGE_HOME` (where `state/` and `plugin/` live), `FIGMA_BRIDGE_NO_AUTOSTART=1`, and `FIGMA_BRIDGE_PLUGIN_ORIGINS`.
 
 ## Moving a project over
