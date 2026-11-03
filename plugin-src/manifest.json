@@ -1,0 +1,15 @@
+{
+  "name": "pitch.dog Figma Bridge",
+  "id": "pitchdog-figma-bridge-001",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "enablePrivatePluginApi": true,
+  "networkAccess": {
+    "allowedDomains": ["none"],
+    "devAllowedDomains": ["http://localhost:__PORT__"],
+    "reasoning": "Talks only to the pitch.dog helper running on this Mac."
+  }
+}
