@@ -1,16 +1,57 @@
 # Editing through pitch.dog bridge
 
-Run `pitchdog files` or call `pitchdog_files` and match the file name and editor. Click the short ID in the panel to copy the full connection ID. The file list includes the last verified canvas round trip, page and timestamp. Use `pitchdog check` or call `pitchdog_files` with `{"verify":true}` for a fresh read from every connected file. Always send the full ID. A reopened panel receives a new ID. Use `pitchdog run FILE_ID @batch.json`, pipe JSON to `pitchdog run FILE_ID -`, or call `pitchdog_edit` with `file` and `commands`. On this Mac the CLI is at `~/.local/bin/pitchdog`.
+Run `pitchdog files` or call `pitchdog_files` and match the file name and editor. Click the short ID in the panel to copy the full connection ID. The file list includes the last verified canvas round trip, page and timestamp. Use `pitchdog check` or call `pitchdog_files` with `{"verify":true}` for a fresh read from every connected file. You can also send a Figma URL or an exact key or name as described below. A reopened panel receives a new ID. Use `pitchdog run FILE_ID @batch.json`, pipe JSON to `pitchdog run FILE_ID -`, or call `pitchdog_edit` with `file` and `commands`. On this Mac the CLI is at `~/.local/bin/pitchdog`.
 
-Each request contains 1–100 commands. Independent files execute concurrently. Batches in the same file execute in arrival order. The panel accepts up to 16 waiting batches per file. The deadline is 60 seconds including queue time. Use short batches on large files. Disconnecting after dispatch can leave an edit applied. Inspect the affected file after an uncertain result.
+Each request contains 1–100 commands. Independent files execute concurrently. Batches in the same file execute in arrival order. The panel accepts up to 16 waiting batches per file. Queue time is limited to 60 seconds. Once acknowledged, an ordinary batch has 60 seconds and a custom script has 10 minutes by default. Set `timeoutMs` from 1,000 through 3,600,000 for a different run limit. Use short batches on large files. Disconnecting after dispatch can leave an edit applied. Inspect the affected file after an uncertain result.
 
 Assign a node result an `as` name, then refer to it using `@name` in the same batch. `$page` means the active page. Every result includes `ok` and `results`. Failed batches stop on the first error and normally report its zero-based `failedIndex`. Earlier edits and some properties of the failing update can already be applied. The plugin marks each modifying batch as one Figma undo step when edits reach the canvas.
 
-For edits based on an earlier read, use `expect` on an update, move, or delete. For example, `{"op":"update","id":"1:2","expect":{"name":"Draft"},"props":{"name":"Final"}}` fails if someone has renamed the layer. To retry an identical request, supply a unique `requestId` to the tool or as the last CLI argument. The running service retains up to 256 recent receipts for five minutes within a 24 MiB cache. Large results keep a compact receipt. After a restart or cache expiry, inspect the file before resubmitting.
+For edits based on an earlier read, use `expect` on an update, move, or delete. For example, `{"op":"update","id":"1:2","expect":{"name":"Draft"},"props":{"name":"Final"}}` fails if someone has renamed the layer. To retry an identical request, supply a unique `requestId` to the tool or as the last CLI argument. The helper matches the file, request ID and command contents. Within the receipt window an identical retry returns the original result, and a conflicting retry is refused.
+
+## File targets, jobs and history
+
+Use an exact connection ID, a Figma Design or Slides URL, `key:FILE_KEY`, or `name:Exact title`. Duplicate names produce an error. A branch URL selects the branch key. If Figma withholds the file key, use **Copy target**. In a project folder, `pitchdog pin FILE_ID` writes a private `.figma-bridge.json`. Use `.` as the CLI target from that folder or a subfolder. The pin uses a stable key when available, otherwise the current connection ID. The CLI also understands v2 project files with `key` or `file`.
+
+| Task | CLI | Agent tool |
+| --- | --- | --- |
+| Diagnose pairing and connectivity | `pitchdog doctor` | `pitchdog_files` with `{"diagnose":true}` |
+| Submit and leave the chat | `pitchdog submit . @batch.json my-request-id` | `pitchdog_edit` with `detach:true`, an optional `requestId`, `actor` and a short `label` |
+| Get active and recent jobs | `pitchdog jobs .` | `pitchdog_jobs` with `action:"list"` |
+| Retrieve a job result | `pitchdog job JOB_ID` | `pitchdog_jobs` with `action:"get"` and `id` |
+| Pause or resume dispatch in one file | `pitchdog pause .` / `pitchdog resume .` | `pitchdog_jobs` with `action:"pause"` or `"resume"` and `file` |
+| Cancel a waiting job | `pitchdog cancel JOB_ID` | `pitchdog_jobs` with `action:"cancel"` and `id` |
+| Search the timeline | `pitchdog history . "Copy chat"` | `pitchdog_jobs` with `action:"history"`, optional `file`, `search`, and `offset` |
+
+A job is queued, then offered to its panel. The panel must acknowledge that offer before making edits. You can cancel while a job is queued or offered. Pausing a file lets an acknowledged job finish. Other files keep working. On helper restart, an open panel can return the result of work already running. Work still waiting for acknowledgement is recorded as cancelled. If the plugin closes after acknowledging a job or the running job exceeds its deadline, inspect the affected layers before repeating it.
+
+**Job history** in the panel shows the agent, task, outcome, time and duration. Filter by task, agent or outcome. You can cancel a waiting job or copy its ID to retrieve a result. Metadata for the latest 1,000 completed jobs across the Mac is retained for up to seven days. Reopened panels reconnect to their timeline by Figma file key when available. Without a key, history is scoped to the connection ID. Use `pitchdog history` without a file to browse across sessions. Unkeyed read-only probes do not fill the timeline. **Review bulk edits** has the separate before-and-after previews and selective revert controls.
+
+Up to 2,048 job receipts retain results for 15 minutes after completion. Larger results share a private 128 MiB on-disk budget. If that budget is full, the job state remains available and the receipt explains that its result could not be saved. Preview IDs live in the running plugin panel. The result of a native script does not establish a selectively reversible bulk edit.
+
+## Custom scripts, attachments and export
+
+Use a trusted JavaScript file that calls the Figma Plugin API. It runs inside the Figma plugin with the current user's editing access. Supply local files explicitly with named attachments. For example, save this as `selection.js`:
+
+```js
+return {
+  selected: figma.currentPage.selection.map(node => ({id: node.id, name: node.name})),
+  logoBytes: bridge.file('logo').length,
+  note: args.note
+};
+```
+
+```sh
+pitchdog script . selection.js --attach logo=./brand.png --args '{"note":"Review"}' --as "Design review"
+pitchdog export . NODE_ID preview.png
+```
+
+`bridge.file(name)` returns the attachment's bytes. `bridge.image(name)` returns a native Figma image. Use `--detach`, `--id REQUEST_ID`, or `--timeout-ms MILLISECONDS` for long jobs. Export accepts PNG, JPG, SVG, or PDF and creates a new output file. An existing path is preserved.
+
+Codex and Claude can use the same registered script or image from `pitchdog_edit`. Run `pitchdog asset PATH` to register it and get its SHA-256. Send `{"op":"script","source":"SCRIPT_SHA","attachments":{"logo":"IMAGE_SHA"},"args":{}}`, or use `{"op":"imageFill","id":"NODE_ID","asset":"IMAGE_SHA"}`. The helper caches up to 64 MiB locally. A single attachment can be up to 6 MiB. A script can be up to 512 KiB, with up to 32 assets totaling 12 MiB per batch. A running panel caches up to 24 MiB of decoded assets. When an asset is evicted, registering its source file restores the same ID.
 
 ## Search across files
 
-Use `pitchdog_find` to search up to four open files concurrently. Each result identifies the file and includes a total and a sample of matching layers. Pass `files` to choose exact connection IDs. An empty search result and a disconnected file are reported separately. The CLI accepts the same arguments.
+Use `pitchdog_find` to search up to six open files by default concurrently. Each result identifies the file and includes a total and a sample of matching layers. Pass `files` to choose exact connection IDs. An empty search result and a disconnected file are reported separately. The CLI accepts the same arguments.
 
 ```sh
 ~/.local/bin/pitchdog find '{"where":{"type":"TEXT","textContains":"launch"},"limit":3,"fields":["characters"]}'

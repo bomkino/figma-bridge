@@ -74,6 +74,9 @@ select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1p
 #result {height:72px}
 #target-manual {margin-top:6px}
 #controls button {white-space:nowrap;padding-inline:8px}
+.job-row {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0} #job-list {font-size:11px;overflow-wrap:anywhere;max-height:155px;overflow:auto} .job-row button {flex:none;min-height:24px;padding:2px 7px;font-size:11px}
+#job-filter {width:100%;margin:6px 0;letter-spacing:normal} #jobs-prev,#jobs-next {min-height:24px;font-size:11px} .job-row span {white-space:pre-line}
+#operations {margin-top:7px;gap:8px} #activity {font-size:11px;color:var(--muted);overflow-wrap:anywhere} #pause-file {flex:none;min-height:25px;font-size:11px}
 </style>
 <main id="panel">
 <header>
@@ -88,6 +91,8 @@ select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1p
   <dl class="metrics" id="metrics"><div><dt>Round trip</dt><dd id="latency">—</dd></div><div><dt>Last verified</dt><dd id="checked">—</dd></div></dl>
 </section>
 <div class="actions" id="controls" hidden><button class="primary" id="target" disabled>Copy target</button><button id="check" disabled>Test connection</button><button id="toggle" class="subtle">Disconnect</button></div>
+<div id="operations" class="row" hidden><span id="activity" role="status"></span><button id="pause-file">Pause edits</button></div>
+<details id="job-drawer" hidden><summary>Job history</summary><input id="job-filter" aria-label="Filter job history" placeholder="Filter by task, agent or outcome"><div id="job-list" aria-live="polite"></div><div class="row"><button id="jobs-prev">Previous</button><button id="jobs-next">Next</button></div></details>
 <p id="message" aria-live="polite" hidden></p>
 <div id="target-manual" hidden><label for="target-text">Select and copy this target</label><textarea id="target-text" readonly></textarea></div>
 <form id="pair" hidden><label for="code">Pair this Mac</label><div class="row"><input id="code" placeholder="8-digit code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required><button class="primary">Pair</button></div><p id="hint">Your agent can approve this file. For a code, open Pair Figma.command.</p></form>
@@ -175,11 +180,11 @@ async function api(path, data, timeout=6000) {
     return value;
   } finally {clearTimeout(timer);}
 }
-function canvas(commands) {
+function canvas(commands,extra={}) {
   return new Promise(resolve=>{
     const request=++sequence;
     pending.set(request,resolve);
-    post({type:'run',request,commands});
+    post({type:'run',request,commands,...extra});
   });
 }
 function pairForm() {
@@ -210,6 +215,122 @@ function start() {
   el('pair').hidden=true;el('controls').hidden=false;el('metrics').hidden=false;el('toggle').textContent='Disconnect';message();
   if (!loopActive) loop();
 }
+let filePaused=false, working=null;
+function paintActivity() {
+  const active=!!session && enabled;
+  el('operations').hidden=!active;el('job-drawer').hidden=!active;
+  el('pause-file').textContent=filePaused?'Resume edits':'Pause edits';
+  el('activity').textContent=working ? working.actor+' · '+Math.max(0,Math.floor((Date.now()-working.started)/1000))+'s elapsed' :
+    filePaused?'Queued edits are waiting.':'Ready for an edit';
+  if (active && (working || filePaused)) {
+    status(working?'Working':'Paused',true);
+    el('check').disabled=true;
+  }
+}
+el('pause-file').onclick=async ()=>{
+  const active=session;
+  if (!active) return;
+  el('pause-file').disabled=true;
+  try {
+    const state=await api('/state',{...active,paused:!filePaused});
+    if (active===session) {filePaused=state.paused;status('Connected',true);paintActivity();}
+  } catch(error) {message(error.message);}
+  finally {el('pause-file').disabled=false;}
+};
+let activityTimer,activityVersion=0,historyOffset=0;
+async function refreshJobs() {
+  const version=++activityVersion, active=session;
+  clearTimeout(activityTimer);
+  if (!active || !enabled || !el('job-drawer').open) return;
+  try {
+    const {jobs,total}=await api('/activity',{...active,offset:historyOffset,limit:10,search:el('job-filter').value});
+    if (version!==activityVersion || session!==active) return;
+    el('jobs-prev').hidden=historyOffset===0;el('jobs-next').hidden=historyOffset+10>=total;
+    const rows=jobs.map(job=>{
+      const row=document.createElement('div'), label=document.createElement('span');
+      row.className='job-row';
+      const time=new Date(job.finished || job.started || job.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      const duration=job.finished && job.started?' · '+((job.finished-job.started)/1000).toFixed(1)+'s':'';
+      label.textContent=job.actor+' · '+job.state+'\n'+job.label+'\n'+time+duration+(job.resultAvailable===false?' · result expired':'');
+      row.appendChild(label);
+      const button=document.createElement('button');
+      if (['queued','offered'].includes(job.state)) {
+        button.textContent='Cancel';
+        button.setAttribute('aria-label','Cancel queued job by '+job.actor);
+        button.onclick=async ()=>{
+          button.disabled=true;
+          try {await api('/cancel',{...active,jobId:job.id});message('Queued job cancelled.');}
+          catch(error){message(error.message);}
+          finally {void refreshJobs();}
+        };
+      } else {
+        button.textContent='Copy ID';button.onclick=()=>message(copyText(job.id,button)?'Job ID copied.':job.id);
+      }
+      row.appendChild(button);return row;
+    });
+    el('job-list').replaceChildren(...rows);
+    if (!rows.length) el('job-list').textContent='No recent jobs in this file.';
+  } catch(error) {if (version===activityVersion) el('job-list').textContent=error.message;}
+  finally {
+    if (version===activityVersion && session===active && el('job-drawer').open) activityTimer=setTimeout(refreshJobs,3000);
+  }
+}
+el('job-drawer').ontoggle=()=>{historyOffset=0;return refreshJobs();};
+el('job-filter').oninput=()=>{historyOffset=0;clearTimeout(activityTimer);++activityVersion;activityTimer=setTimeout(refreshJobs,180);};
+el('jobs-prev').onclick=()=>{historyOffset=Math.max(0,historyOffset-10);return refreshJobs();};
+el('jobs-next').onclick=()=>{historyOffset+=10;return refreshJobs();};
+
+async function runPacket(active,job) {
+  if (job.needsAck) {
+    let permit;
+    for (let delay=80;;delay=Math.min(1000,delay*2)) {
+      try {permit=await api('/ack',{...active,jobId:job.id,offer:job.offer},2000);break;}
+      catch(error) {if (error.status || session!==active || Date.now()>job.deadline) throw error;await pause(delay);}
+    }
+    if (!permit.go) return;
+    job.started=permit.started;job.deadline=permit.deadline;
+  }
+  working=job;paintActivity();if (el('job-drawer').open) void refreshJobs();
+  let heartbeatTimer;
+  async function heartbeat() {
+    if (working!==job || session!==active) return;
+    paintActivity();
+    try {const state=await api('/state',active);if (working===job) filePaused=state.paused;} catch {}
+    if (working===job && session===active) heartbeatTimer=setTimeout(heartbeat,3000);
+  }
+  heartbeatTimer=setTimeout(heartbeat,3000);
+  try {
+    let result;
+    try {
+      const assets=job.assets || [], incoming={};
+      if (assets.length) {
+        const status=await canvas([], {probe:assets});
+        if (!status.ok) throw Error(status.error);
+        const missing=status.missing;
+        await Promise.all(missing.map(async sha=>{
+          incoming[sha]=(await api('/asset',{...active,jobId:job.id,sha})).base64;
+        }));
+      }
+      result=await canvas(job.commands,{required:assets,incoming});
+    } catch(error) {result={ok:false,error:String(error.message || error)};}
+    const reply={...active,jobId:job.id,result};
+    let wire=JSON.stringify(reply);
+    if (wire.length>11000000 || (wire.length>3000000 && new Blob([wire]).size>12000000)) {
+      reply.result={ok:false,error:'Result too large. Inspect the canvas and request a smaller result.'};
+      wire=JSON.stringify(reply);
+    }
+    let delay=80;
+    for (;;) {
+      try {await api('/result',wire);break;}
+      catch(error) {
+        if ([401,409,410].includes(error.status) || Date.now()>job.deadline+5000 || session!==active) throw error;
+        await pause(delay);delay=Math.min(1200,delay*2);
+      }
+    }
+    if (session===active && !reply.result.ok) message(reply.result.error || 'The last command failed.');
+  } finally {clearTimeout(heartbeatTimer);working=null;if (el('job-drawer').open) void refreshJobs();if (session===active) status('Connected',true);paintActivity();}
+}
+
 async function loop() {
   loopActive=true;
   const version=generation;
@@ -219,9 +340,9 @@ async function loop() {
       try {
         if (!session) {
           status('Connecting');
-          const connected=await api('/connect',meta);
+          const connected=await api('/connect',{...meta,protocol:3});
           if (!enabled || version!==generation) {await api('/disconnect',connected); break;}
-          session=connected;
+          session=connected;filePaused=false;paintActivity();
           clearCheck();
           status('Connected',true);message();
           void verify(connected);
@@ -229,29 +350,15 @@ async function loop() {
         if (Date.now()-lastMeta>=10000) {post({type:'status'});lastMeta=Date.now();}
         const active=session;
         const packet=await api('/poll',{...active,...meta},15000);
-        if (packet.job) {
-          // Complete an already dispatched job even if the Disconnect button was clicked.
-          const result=await canvas(packet.job.commands);
-          const reply={...active,jobId:packet.job.id,result};
-          let wire=JSON.stringify(reply);
-          if (wire.length>11000000 || (wire.length>3000000 && new Blob([wire]).size>12000000)) {
-            reply.result={ok:false,error:'Result too large. Inspect the file and request a smaller read or export.'};
-            wire=JSON.stringify(reply);
-          }
-          for (let i=0;;i++) {
-            try {await api('/result',wire);break;}
-            catch(error) {if(error.status===409 || error.status===410) break;if(i===2 || error.status) throw error;await pause(150*(i+1));}
-          }
-          if (enabled && session===active) {
-            status('Connected',true);
-            if (!reply.result.ok) message(reply.result.error || 'The last command failed.');
-          }
-        } else if (failure) {status('Connected',true);message();}
+        if (typeof packet.paused==='boolean') filePaused=packet.paused;
+        if (packet.job) await runPacket(active,packet.job);
+        else if (failure) {status('Connected',true);message();}
+        if (enabled && session===active) {status('Connected',true);paintActivity();}
         backoff=300;failure=0;
       } catch(error) {
         if (!enabled || version!==generation) break;
         if (error.status===401) {key=null;session=null;post({type:'paired',key:null});pairForm();break;}
-        if (error.status===410) {session=null;clearCheck();}
+        if (error.status===410) {session=null;paintActivity();clearCheck();}
         failure++;
         status('Reconnecting');message(error.status===409?error.message:'Trying the local bridge again.');
         await pause(backoff+Math.random()*100);
@@ -276,7 +383,7 @@ el('pair').onsubmit=async event=>{
 el('toggle').onclick=async ()=>{
   if (!enabled) return start();
   enabled=false;generation++;
-  const old=session;session=null;
+  const old=session;session=null;paintActivity();
   el('toggle').textContent='Connect';clearCheck();status('Disconnected');message();
   if (old) try {await api('/disconnect',old);} catch {}
 };

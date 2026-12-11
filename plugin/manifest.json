@@ -16,5 +16,6 @@
     "devAllowedDomains": [
       "http://localhost:47831"
     ]
-  }
+  },
+  "enablePrivatePluginApi": true
 }

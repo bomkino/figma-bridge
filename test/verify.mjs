@@ -1,6 +1,7 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn,execFileSync} from 'node:child_process';
+import {spawn,execFile,execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -23,7 +24,7 @@ async function until(fn) {
 // and a message channel to the real HTML panel script.
 function editorFixture(editorType,name,fetchPanel,initialKey) {
   const nodes=new Map(), storage=new Map([['paired-device',initialKey]]), els=new Map(), fonts=[];
-  let next=0, undo=0, lookups=0;
+  let next=0, undo=0, lookups=0, gate;
   class Node {
     constructor(type) {
       this.id='n:'+ ++next;this.type=type;this.name=type;this.width=100;this.height=100;
@@ -35,6 +36,7 @@ function editorFixture(editorType,name,fetchPanel,initialKey) {
       if (child.parent) child.parent.children=child.parent.children.filter(n=>n!==child);
       child.parent=this;this.children.push(child);
     }
+    clone(){const copy=new Node(this.type);copy.name=this.name;this.parent.appendChild(copy);return copy;}
     resize(w,h){this.width=w;this.height=h;}
     remove(){nodes.delete(this.id);this.removed=true;if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
     loadAsync(){return Promise.resolve();}
@@ -47,25 +49,25 @@ function editorFixture(editorType,name,fetchPanel,initialKey) {
   doc.name=name;doc.appendChild(pg);pg.selection=[];pg.name='First page';
   if (editorType==='slides') pg.appendChild(row);
   function element(id) {
-    if (!els.has(id)) els.set(id,{value:'',hidden:false,disabled:false,replaceChildren(...nodes){this.textContent=nodes.at(-1);},querySelector(){return element('button');},select(){selectedField=this;},focus(){}});
+    if (!els.has(id)) els.set(id,{value:'',hidden:false,disabled:false,replaceChildren(...nodes){this.rows=nodes;this.textContent=nodes.at(-1);},querySelector(){return element('button');},select(){selectedField=this;},focus(){}});
     return els.get(id);
   }
   let copyAllowed=true,clipboard="",selectedField=null;
   const win={};
   const parent={postMessage:({pluginMessage})=>queueMicrotask(()=>api.ui.onmessage(pluginMessage))};
-  const api={editorType,root:doc,currentPage:pg,showUI(html){vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],gui);},on(){},viewport:{scrollAndZoomIntoView(){}},
+  const api={editorType,fileKey:name.startsWith('Fixture ')?'Key'+name.slice(-1):null,base64Decode:s=>new Uint8Array(Buffer.from(s,'base64')),root:doc,currentPage:pg,showUI(html){vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],gui);},on(){},viewport:{scrollAndZoomIntoView(){}},
     createFrame:()=>create('FRAME'),createText:()=>create('TEXT'),createRectangle:()=>create('RECTANGLE'),
     createSlide:()=>{const slide=new Node('SLIDE');row.appendChild(slide);return slide;},
     getSlideGrid:()=>[row.children],commitUndo:()=>{undo++;},mixed:Symbol('mixed'),
-    getNodeByIdAsync:async id=>{lookups++;return nodes.get(id);},loadFontAsync:async f=>fonts.push(f),
+    getNodeByIdAsync:async id=>{lookups++;if (gate) {const g=gate;gate=null;g.entered=true;await g.wait;}return nodes.get(id);},loadFontAsync:async f=>fonts.push(f),
     clientStorage:{getAsync:async k=>storage.get(k),setAsync:async(k,v)=>storage.set(k,v)},
     ui:{postMessage:data=>queueMicrotask(()=>win.onmessage({source:parent,data:{pluginMessage:data}})),resize(){}}
   };
   function create(type){const node=new Node(type);pg.appendChild(node);return node;}
-  const gui={document:{getElementById:element,createElement:()=>({style:{},select(){selectedField=this;},remove(){}}),body:{appendChild(){}},createTextNode:x=>x,execCommand:()=>{if (copyAllowed && selectedField) clipboard=selectedField.value;return copyAllowed;}},
+  const gui={document:{getElementById:element,createElement:()=>({style:{},children:[],appendChild(n){this.children.push(n);},setAttribute(k,v){this[k]=v;},select(){selectedField=this;},remove(){}}),body:{appendChild(){}},createTextNode:x=>x,execCommand:()=>{if (copyAllowed && selectedField) clipboard=selectedField.value;return copyAllowed;}},
     window:win,parent,fetch:fetchPanel,crypto:globalThis.crypto,AbortController,setTimeout:(fn,ms)=>setTimeout(fn,ms).unref(),clearTimeout,console};
   vm.runInNewContext(source,{figma:api,__html__:panelHtml,console});
-  return {pg,row,fonts,element,denyCopy(){copyAllowed=false;},get clipboard(){return clipboard;},get lookups(){return lookups;},get undo(){return undo;},async offline(commands) {
+  return {pg,row,fonts,element,holdLookup(){const g={entered:false};g.wait=new Promise(done=>g.release=done);gate=g;return g;},denyCopy(){copyAllowed=false;},get clipboard(){return clipboard;},get lookups(){return lookups;},get undo(){return undo;},async offline(commands) {
     await until(()=>typeof element('apply').onclick==='function');
     element('buffer').value=JSON.stringify(commands);await element('apply').onclick();
     return JSON.parse(element('result').value);
@@ -77,7 +79,7 @@ function stdioPeer(env) {
   createInterface({input:child.stdout}).on('line',line=>{const m=JSON.parse(line);pending.get(m.id)?.(m.result);pending.delete(m.id);});
   return {child,call(method,params={}){return new Promise(resolve=>{pending.set(++id,resolve);child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');});}};
 }
-test('local bridge, actual panel and canvas scripts, simulated editors', {timeout:40000}, async t=>{
+test('local bridge, actual panel and canvas scripts, simulated editors', {timeout:180000}, async t=>{
   const probe=net.createServer();
   await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));
   const port=probe.address().port;await new Promise(resolve=>probe.close(resolve));
@@ -85,7 +87,12 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
   // Darwin limits the byte length of a Unix domain socket address.
   const shortState=fs.realpathSync(state).length>80 ? fs.mkdtempSync('/tmp/pd-') : state;
   const env={...process.env,PITCHDOG_STATE:shortState,PITCHDOG_PORT:String(port),NODE_USE_ENV_PROXY:'1',HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1',ALL_PROXY:'http://127.0.0.1:1',NO_PROXY:''};
-  const service=spawn(process.execPath,[path.join(base,'bridge/server.mjs')],{env,stdio:['ignore','ignore','inherit']});
+  const launch=()=>spawn(process.execPath,[path.join(base,'bridge/server.mjs')],{env,stdio:['ignore','ignore','inherit']});
+  let service=launch();
+  async function restart() {
+    const exited=new Promise(done=>service.once('exit',done));service.kill('SIGKILL');await exited;service=launch();
+    await until(async()=>{try{return (await control('/files')).status===200;}catch{return false;}});
+  }
   const peers=[],fixtures=[];
   t.after(async()=>{await Promise.all(fixtures.map(f=>f.stop()));peers.forEach(p=>p.child.kill());service.kill();
     fs.rmSync(shortState,{recursive:true,force:true});if(shortState!==state)fs.rmSync(state,{recursive:true,force:true});});
@@ -99,7 +106,10 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     });
   }
   const api=(route,data,key,extra={})=>fetch('http://localhost:'+port+route,{method:'POST',headers:{'content-type':'application/json',Origin:'null',...(key?{Authorization:'Bearer '+key}:{}),...extra},body:JSON.stringify(data)});
-  const panelFetch=(url,opts)=>fetch(url.replace('localhost:47831','localhost:'+port),{...opts,headers:{Origin:'null',...opts.headers}});
+  let dropAck=false;
+  const assetFetches=new Map();
+  const panelFetch=async(url,opts)=>{if (url.endsWith('/asset')) {const {sha}=JSON.parse(opts.body);assetFetches.set(sha,(assetFetches.get(sha)||0)+1);}
+    const response=await fetch(url.replace('localhost:47831','localhost:'+port),{...opts,headers:{Origin:'null',...opts.headers}});if (dropAck && url.endsWith('/result') && response.ok) {dropAck=false;throw Error('Lost acknowledgement');}return response;};
   let key,files;
   await t.test('loopback boundaries, one-time pairing, host and origin checks',async()=>{
     assert.equal((fs.statSync(socket).mode&0o777),0o600);
@@ -124,12 +134,25 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     const paired=await api('/pair',{code});assert.equal(paired.status,200);key=(await paired.json()).key;
     assert.equal((await api('/pair',{code})).status,403);
   });
-  await t.test('four separate file panels pair and route; fifth waits for a slot',async()=>{
+  await t.test('six panels edit in parallel; a seventh waits for a slot and pausing one leaves five available',async()=>{
     for (let i=0;i<4;i++) fixtures.push(editorFixture(i%2?'slides':'figma','Fixture '+i,panelFetch,key));
     await until(async()=>((await control('/files')).data.files.length===4));
     files=(await control('/files')).data.files.sort((a,b)=>a.name.localeCompare(b.name));
     assert.equal(new Set(files.map(f=>f.id)).size,4);
-    assert.equal((await api('/connect',{name:'fifth',editor:'figma'},key)).status,409);
+    const extra=[editorFixture('figma','Extra A',panelFetch,key),editorFixture('slides','Extra B',panelFetch,key)];
+    try {
+      await until(async()=>(await control('/files')).data.files.length===6);
+      const six=(await control('/files')).data;
+      assert.equal(six.capacity,6);
+      assert.equal((await api('/connect',{name:'seventh',editor:'figma'},key)).status,409);
+      const create=(f,i)=>control('/run',{file:f.id,commands:[{op:'create',type:f.editor==='slides'?'SLIDE':'FRAME',props:{name:'Concurrent '+i}},{op:'context'}]});
+      const responses=await Promise.all(six.files.map(create));
+      responses.forEach((r,i)=>{assert.ok(r.data.ok,r.data.error);assert.equal(r.data.results[1].file.name,six.files[i].name);});
+      await control('/pause',{file:six.files[0].id,paused:true});
+      const five=await Promise.all(six.files.slice(1).map(f=>control('/run',{file:f.id,commands:[{op:'context'}]})));
+      assert.ok(five.every(r=>r.data.ok));
+      await control('/pause',{file:six.files[0].id,paused:false});
+    } finally {await Promise.all(extra.map(f=>f.stop()));}
     assert.equal((await control('/run',{file:'missing',commands:[{op:'context'}]})).status,404);
   });
   await t.test('each panel verifies its actual canvas on connect and on demand',async()=>{
@@ -149,7 +172,7 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     for (const version of ['2025-11-25','2025-03-26']) {
       const p=stdioPeer(env);peers.push(p);
       const init=await p.call('initialize',{protocolVersion:version});assert.equal(init.protocolVersion,version);
-      const list=await p.call('tools/list');assert.equal(list.tools.length,4);
+      const list=await p.call('tools/list');assert.deepEqual(list.tools.map(t=>t.name).sort(),['pitchdog_edit','pitchdog_files','pitchdog_find','pitchdog_guide','pitchdog_jobs']);
       const content=await p.call('tools/call',{name:'pitchdog_files',arguments:{verify:true}});
       const checked=JSON.parse(content.content[0].text).files;assert.equal(checked.length,4);assert.ok(checked.every(f=>f.verified));
     }
@@ -159,8 +182,8 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
         {op:'read',id:'@label',fields:['characters']}];
       const data=await peers[i%2].call('tools/call',{name:'pitchdog_edit',arguments:{file:f.id,commands,requestId:'first'}});
       assert.equal(data.isError,false);assert.equal(JSON.parse(data.content[0].text).results[2].characters,'File '+i);
-      assert.equal(fixtures[i].undo,1);assert.equal(fixtures[i].fonts.length,1);
-      const again=await control('/run',{file:f.id,commands,requestId:'first'});assert.equal(again.data.ok,true);assert.equal(fixtures[i].undo,1);
+      assert.equal(fixtures[i].undo,2);assert.equal(fixtures[i].fonts.length,1);
+      const again=await control('/run',{file:f.id,commands,requestId:'first'});assert.equal(again.data.ok,true);assert.equal(fixtures[i].undo,2);
       assert.equal((await control('/run',{file:f.id,commands:[{op:'context'}],requestId:'first'})).status,409);
     }));
   });
@@ -255,7 +278,7 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     const created=await call([{op:'create',type:'RECTANGLE',props:{name:'start'}}]);const id=created.data.results[0].id;
     const writes=await Promise.all(['A','B'].map(name=>call([{op:'update',id,expect:{name:'start'},props:{name}}])));
     assert.deepEqual(writes.map(x=>x.data.ok).sort(),[false,true]);
-    const textNode=fixtures[0].pg.children[0].children[0];
+    const textNode=fixtures[0].pg.children.find(n=>n.name==='Work 0').children[0];
     const textUpdate=await call([{op:'update',id:textNode.id,props:{characters:'Edited'}}]);assert.equal(textUpdate.data.ok,true);
     const beforeLookups=fixtures[0].lookups, beforeFonts=fixtures[0].fonts.length;
     const repeated=await call(Array.from({length:100},(_,i)=>({op:'update',id:textNode.id,props:{characters:'Label '+i}})));
@@ -334,6 +357,166 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     assert.ok(JSON.parse(el('result').value).results[0].file);
     el('buffer').value='{"code":"12345678"}';await el('apply').onclick();
     assert.equal(el('output').hidden,true);assert.match(el('note').textContent,/Pair this Mac/);
+  });
+  await t.test('pause holds one file, jobs identify their owner, cancel writes nothing, and another file keeps running',async()=>{
+    const panel=fixtures[0], f=files[0];
+    await panel.element('pause-file').onclick();
+    assert.equal(panel.element('pause-file').textContent,'Resume edits');
+    const query=await control('/run',{file:'name:'+f.name,commands:[{op:'create',type:'RECTANGLE'}],detach:true,actor:'Layout chat'});
+    const receipt=query.data;assert.equal(receipt.state,'queued');
+    const listing=await peers[0].call('tools/call',{name:'pitchdog_jobs',arguments:{action:'list',file:f.id}});
+    assert.ok(JSON.parse(listing.content[0].text).jobs.some(j=>j.id===receipt.id && j.actor==='Layout chat'));
+    const count=panel.pg.children.length;
+    assert.equal((await control('/run',{file:files[1].id,commands:[{op:'context'}]})).data.ok,true);
+    const cancel=await control('/cancel',{id:receipt.id});assert.equal(cancel.data.state,'cancelled');
+    await panel.element('pause-file').onclick();assert.equal(panel.pg.children.length,count);
+    const same=await control('/run',{file:f.id,requestId:receipt.requestId,commands:[{op:'create',type:'RECTANGLE'}]});assert.equal(same.status,409);
+  });
+  await t.test('200 script runs share one attachment transfer, preserve UTF-8, and resolve the correct branch URL',async()=>{
+    const raw=Buffer.alloc(128*1024,37),program=Buffer.from("return [bridge.file('logo').length,bridge.file('logo')[0],args,'Café 50% 🐕',figma.root.name]");
+    const stage=async b=>{const sha=createHash('sha256').update(b).digest('hex');assert.ok((await control('/asset',{sha,base64:b.toString('base64')})).data.present);return sha;};
+    const source=await stage(program),asset=await stage(raw);
+    const target='https://www.figma.com/design/MainFile/branch/Key0/Title?node-id=1-2';
+    const baseline=assetFetches.get(asset) || 0;
+    for (let i=0;i<200;i++) {
+      const commands=[{op:'script',source,attachments:{logo:asset},args:i}];
+      const result=await control('/run',{file:target,commands});
+      assert.deepEqual(result.data.results?.[0],[128*1024,37,i,'Café 50% 🐕','Fixture 0'],result.data.error);
+    }
+    assert.equal(assetFetches.get(asset)-baseline,1);
+    assert.equal((await control('/run',{file:'https://www.figma.com/design/OtherKey/No',commands:[{op:'context'}]})).status,404);
+    const missing='1'.repeat(64);
+    assert.equal((await control('/asset',{sha:missing,base64:'QQ=='})).data.error,'Asset content does not match its ID');
+    assert.ok((await control('/run',{file:target,commands:[{op:'script',source:missing}]})).status>=400);
+    t.diagnostic('200 uses of one 128 KiB attachment: one helper-to-panel transfer, 174,764 base64 bytes.');
+  });
+  await t.test('CLI project target, script attachment, durable lookup and diagnosis use the installed entry point',async()=>{
+    const project=fs.mkdtempSync(path.join(os.tmpdir(),'pitchdog-cli-'));
+    const cli=async(...args)=>new Promise((resolve,reject)=>{
+      execFile(process.execPath,[path.join(base,'bridge/client.mjs'),...args],{cwd:project,env},(err,out)=>err?reject(err):resolve(out));
+    });
+    try {
+      await cli('pin',files[0].id);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(project,'.figma-bridge.json'))).key,'Key0');
+      fs.writeFileSync(path.join(project,'logo.bin'),Buffer.from([3,4]));
+      fs.writeFileSync(path.join(project,'probe.js'),"return {name:figma.root.name,last:bridge.file('mark')[1],arg:args[0]};");
+      const result=JSON.parse(await cli('script','.','probe.js','--attach','mark=logo.bin','--args','[9]','--as','Art chat','--detach'));
+      await until(async()=>JSON.parse(await cli('job',result.id)).state==='finished');
+      const answer=JSON.parse(await cli('job',result.id));assert.equal(answer.actor,'Art chat');assert.deepEqual(answer.result.results[0],{name:'Fixture 0',last:4,arg:9});
+      assert.ok(JSON.parse(await cli('doctor')).ok);
+    } finally {fs.rmSync(project,{recursive:true,force:true});}
+  });
+  await t.test('panel activity cancels only its own queued job; diagnosis identifies a paused canvas',async()=>{
+    const el=fixtures[0].element, file=files[0].id;
+    await el('pause-file').onclick();
+    try {
+      const item=(await control('/run',{file,detach:true,actor:'Activity drawer',commands:[{op:'create',type:'TEXT'}]})).data;
+      const report=(await control('/doctor')).data.files;assert.equal(report.find(f=>f.id===file).health,'paused');
+      el('job-drawer').open=true;await el('job-drawer').ontoggle();
+      const row=el('job-list').rows.find(r=>r.children[0].textContent.startsWith('Activity drawer · queued'));
+      assert.ok(row);assert.equal(row.children[1].textContent,'Cancel');await row.children[1].onclick();
+      assert.equal((await control('/job',{id:item.id})).data.state,'cancelled');
+      const search=await peers[0].call('tools/call',{name:'pitchdog_find',arguments:{files:['key:Key1'],limit:0}});assert.equal(JSON.parse(search.content[0].text).files[0].file,files[1].id);
+    } finally {el('job-drawer').open=false;await el('job-drawer').ontoggle();await el('pause-file').onclick();}
+  });
+  await t.test('a large detached script result survives a restart and a duplicate delivery',async()=>{
+    const bytes=Buffer.from("return 'z'.repeat(1200000)"),sha=createHash('sha256').update(bytes).digest('hex');
+    await control('/asset',{sha,base64:bytes.toString('base64')});
+    const job={file:files[0].id,commands:[{op:'script',source:sha}],requestId:'large-spooled'};
+    const receipt=(await control('/run',{...job,detach:true})).data;
+    await until(async()=>(await control('/job',{id:receipt.id})).data.state==='finished');
+    await restart();
+    assert.equal((await control('/job',{id:receipt.id})).data.result.results[0].length,1200000);
+    assert.equal((await control('/run',job)).data.results[0].length,1200000);
+  });
+  await t.test('the running edit survives a helper crash, queued work cancels, and a lost acknowledgement is idempotent',async()=>{
+    const panel=fixtures[0], file=files[0].id;
+    const node=(await control('/run',{file,commands:[{op:'create',type:'RECTANGLE'}]})).data.results[0].id;
+    const gate=panel.holdLookup();
+    const requestId='held-through-helper-crash';
+    const command={op:'clone',id:node,props:{name:'Exactly one recovered clone'}};
+    const caller=new Promise((resolve,reject)=>{
+      execFile(process.execPath,[path.join(base,'bridge/client.mjs'),'run',file,JSON.stringify([command]),requestId],{env},(err,out)=>err?reject(err):resolve(JSON.parse(out)));
+    });
+    await until(()=>gate.entered);
+    const queued=(await control('/run',{file,detach:true,commands:[{op:'create',type:'RECTANGLE'}]})).data;
+    const running=(await control('/files')).data.files.find(f=>f.id===file).current;
+    assert.equal(running.requestId,requestId);
+    await restart();
+    try {
+      const restored=(await control('/job',{id:running.id})).data;
+      assert.equal(restored.state,'running');
+      assert.equal((await control('/job',{id:queued.id})).data.state,'cancelled');
+      assert.equal((await control('/cancel',{id:running.id})).status,409);
+      const other=(await control('/run',{file:files[1].id,commands:[{op:'context'}]})).data;
+      assert.ok(other.ok);
+    } finally {gate.release();}
+    const answer=await caller;
+    assert.ok(answer.ok,answer.error);
+    assert.equal(panel.pg.children.filter(n=>n.name==='Exactly one recovered clone').length,1);
+    assert.deepEqual((await control('/run',{file,requestId,commands:[command]})).data,answer);
+    dropAck=true;
+    const replayKey='acknowledgement-lost';
+    const next=await control('/run',{file,requestId:replayKey,commands:[command]});
+    assert.ok(next.data.ok);await until(()=>!dropAck);
+    await restart();
+    assert.deepEqual((await control('/run',{file,requestId:replayKey,commands:[command]})).data,next.data);
+    assert.equal(panel.pg.children.filter(n=>n.name==='Exactly one recovered clone').length,2);
+  });
+  await t.test('idle panels resume on the same target after abrupt helper restarts',async()=>{
+    const trials=Number(process.env.PITCHDOG_CRASH_TRIALS || 3),times=[];
+    assert.ok(Number.isInteger(trials) && trials>0 && trials<=200);
+    for (let i=0;i<trials;i++) {
+      const start=performance.now();
+      await restart();
+      const result=(await control('/run',{file:files[0].id,requestId:'crash-trial-'+i,commands:[{op:'context'}]})).data;
+      assert.equal(result.results[0].file.name,'Fixture 0');
+      times.push(performance.now()-start);
+    }
+    times.sort((a,b)=>a-b);
+    t.diagnostic(trials+' abrupt helper restarts, kill to first confirmed job: median '+times[Math.floor(trials/2)].toFixed(1)+' ms, p95 '+times[Math.ceil(trials*.95)-1].toFixed(1)+' ms, max '+times.at(-1).toFixed(1)+' ms.');
+  });
+  await t.test('unacknowledged offers are retried and a late offer cannot start the same edit twice',async()=>{
+    const s=await (await api('/connect',{name:'Offer fixture',editor:'figma',protocol:3},key)).json();
+    try {
+      const r=(await control('/run',{file:s.id,detach:true,commands:[{op:'create',type:'FRAME'}]})).data;
+      const first=(await (await api('/poll',s,key)).json()).job;
+      const second=(await (await api('/poll',s,key)).json()).job;
+      assert.equal(first.id,second.id);assert.notEqual(first.offer,second.offer);
+      const ack=async j=>(await (await api('/ack',{...s,jobId:j.id,offer:j.offer},key)).json()).go;
+      assert.equal(await ack(first),false);assert.equal(await ack(second),true);
+      assert.equal((await control('/job',{id:r.id})).data.state,'running');
+      const payload={...s,jobId:r.id,result:{ok:true,results:['finished']}};
+      assert.equal((await api('/result',payload,key)).status,200);assert.equal((await api('/result',payload,key)).status,200);
+      assert.equal((await control('/job',{id:r.id})).data.result.results[0],'finished');
+    } finally {await api('/disconnect',s,key);}
+  });
+  await t.test('history survives a reopened file and expired results, with search, pagination and file isolation',async()=>{
+    const setup={name:'History file',fileKey:'Timeline',editor:'figma',protocol:3};
+    const connect=async()=>(await (await api('/connect',setup,key)).json());
+    let session=await connect();
+    try {
+      await control('/pause',{file:session.id,paused:true});
+      const receipts=[];
+      for (let i=0;i<3;i++) {
+        const r=(await control('/run',{file:session.id,label:'December notes '+i,actor:'Copy chat',detach:true,commands:[{op:'create',type:'TEXT'}]})).data;
+        await control('/cancel',{id:r.id});receipts.push(r.id);
+      }
+      await api('/disconnect',session,key);session=await connect();
+      const page=await (await api('/activity',{...session,search:'December',limit:2},key)).json();
+      assert.equal(page.total,3);assert.equal(page.jobs.length,2);
+      const last=(await control('/history',{file:session.id,search:'Copy chat',offset:2,limit:2})).data;
+      assert.equal(last.jobs.length,1);assert.deepEqual(new Set([...page.jobs,...last.jobs].map(j=>j.id)),new Set(receipts));
+      const other=(await control('/history',{file:files[0].id,search:'December notes'})).data;
+      assert.equal(other.total,0);
+      // Model regular receipt expiry in the isolated state directory without sleeping for 15 minutes.
+      const pathToReceipt=path.join(shortState,'receipts',receipts[0]);
+      const receipt=JSON.parse(fs.readFileSync(pathToReceipt));receipt.until=Date.now()-10;
+      fs.writeFileSync(pathToReceipt,JSON.stringify(receipt));await restart();
+      const timeline=(await control('/history',{file:session.id,search:'December notes'})).data;
+      assert.equal(timeline.jobs.find(j=>j.id===receipt.id).resultAvailable,false);
+      assert.equal((await control('/job',{id:receipt.id})).status,404);
+    } finally {await api('/disconnect',session,key);}
   });
   await t.test('disconnect releases a slot; stale handles fail; offline edits need no networking',async()=>{
     const old=files[3].id;await fixtures[3].stop();

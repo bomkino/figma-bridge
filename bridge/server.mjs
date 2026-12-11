@@ -1,3 +1,4 @@
+import {save,remove,restore,retention,putAsset,readAsset,jobAssets,spool,resultOf,trimOutputs} from './storage.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import { join } from 'node:path';
@@ -16,27 +17,61 @@ function openRequests() {
   for (const [id,r] of requests) if (Date.now()-r.seen>20000) requests.delete(id);
   return [...requests.values()];
 }
-const recent = new Map();
-let cacheSize = 0;
-const cacheBudget = 24 * 1024 * 1024;
-function forget(id) {
-  const item = recent.get(id);
-  if (item) cacheSize -= item.bytes;
-  recent.delete(id);
+const capacity=Number(process.env.PITCHDOG_CAPACITY || 6);
+if (!Number.isInteger(capacity) || capacity<1 || capacity>256) throw Error('PITCHDOG_CAPACITY must be 1–256');
+const recent=new Map(), records=new Map();
+const terminal=r=>!['queued','offered','running'].includes(r.state);
+const recordKey=(file,id)=>JSON.stringify([file,id]);
+function writeRecord(r) {
+  if (r.transient) return;
+  save('receipts',r.id,r);
+  records.set(r.id,r);
+  recent.set(recordKey(r.file,r.requestId),r);
 }
-function remember(job, status, value) {
-  if (!job.cacheId) return;
-  const bytes = Buffer.byteLength(JSON.stringify(value));
-  // Keep compact receipts for large exports.
-  if (bytes > 1024 * 1024) {
-    value = {error:'Request finished; its large response was not cached. Inspect the file before issuing another edit.'};
-    status = 409;
+function forgetRecord(r) {
+  remove('receipts',r.id);records.delete(r.id);recent.delete(recordKey(r.file,r.requestId));
+}
+function complete(r,state,status,value) {
+  if (r.transient) {r.state=state;return;}
+  const json=JSON.stringify(value);
+  let stored=value, storedStatus=status;
+  if (Buffer.byteLength(json)>4096) {
+    if (spool(r.id,json)) {r.spooled=true;stored=undefined;}
+    else {stored={error:'Job finished, but the local result store is full. Inspect the canvas before repeating an edit.'};storedStatus=507;}
   }
-  const item = {signature:job.signature, status, value, bytes:Math.min(bytes,1024*1024), until:Date.now()+300000};
-  recent.set(job.cacheId,item);
-  cacheSize += item.bytes;
-  while (recent.size>256 || cacheSize>cacheBudget) forget(recent.keys().next().value);
+  Object.assign(r,{state,status:storedStatus,value:stored,finished:Date.now(),until:Date.now()+retention});
+  writeRecord(r);archiveJob(r);
 }
+function trackSession(f) {
+  const {id,secret,name,editor,page,fileKey,paused,seen,protocol}=f;
+  save('sessions',id,{id,secret,name,editor,page,fileKey,paused,seen,protocol});
+  f.checkpoint=Date.now();
+}
+const historyWindow=7*24*60*60*1000, historyLimit=1000;
+const archive=new Map(restore('history').map(entry=>[entry.id,entry]));
+function archiveJob(r) {
+  if (r.transient || r.actor==='Connection check') return;
+  const item={...jobInfo(r),fileKey:r.fileKey || null,fileName:r.fileName};
+  save('history',r.id,item);archive.set(r.id,item);
+  if (archive.size>historyLimit) pruneHistory();
+}
+function pruneHistory() {
+  const sorted=[...archive.values()].sort((a,b)=>b.finished-a.finished);
+  for (let i=0;i<sorted.length;i++) {
+    const e=sorted[i];
+    if (i<historyLimit && e.finished>Date.now()-historyWindow) continue;
+    remove('history',e.id);archive.delete(e.id);
+  }
+}
+function historyPage(file,data) {
+  const offset=Math.max(0,Math.min(historyLimit,Number(data.offset)||0));
+  const limit=Math.max(1,Math.min(100,Number(data.limit)||25));
+  const search=String(data.search || '').trim().toLowerCase();
+  const items=[...archive.values()].filter(e=>(!file || e.file===file.id || (file.fileKey && e.fileKey===file.fileKey)) &&
+    (!search || [e.actor,e.label,e.state,e.fileName].some(text=>text?.toLowerCase().includes(search)))).sort((a,b)=>b.finished-a.finished);
+  return {total:items.length,offset,jobs:items.slice(offset,offset+limit).map(j=>({...j,resultAvailable:!!records.get(j.id) && records.get(j.id).until>Date.now()}))};
+}
+
 const digest = value => createHash('sha256').update(String(value)).digest();
 const equal = (a, b) => timingSafeEqual(digest(a), digest(b));
 function fail(status, message) { throw Object.assign(new Error(message), {status}); }
@@ -64,14 +99,44 @@ async function body(req) {
 function handler(fn) {
   return (req, res) => Promise.resolve(fn(req, res)).catch(error => send(res, error.status || 500, {error:error.message}));
 }
+function jobInfo(r) {
+  return {id:r.id,requestId:r.requestId,file:r.file,actor:r.actor,label:r.label,state:r.state,queuedAt:r.queuedAt,started:r.started,finished:r.finished,deadline:r.deadline};
+}
+function addWaiter(file,job,res) {
+  if (job.waiters.size>=16) fail(429,'Too many callers waiting for one job');
+  job.waiters.add(res);
+  res.once('close',()=>{
+    job.waiters.delete(res);
+    if (!job.detached && !job.waiters.size && ['queued','offered'].includes(job.r.state)) finishJob(file,job,'cancelled',499,{error:'Caller left before dispatch.'});
+  });
+}
 function info(file) {
-  return {id:file.id, name:file.name, editor:file.editor, page:file.page, busy:!!file.job, queued:file.queue.length, lastCheck:file.lastCheck || null};
+  return {id:file.id,name:file.name,editor:file.editor,page:file.page,protocol:file.protocol||1,fileKey:file.fileKey||null,paused:!!file.paused,
+    lastSeen:file.seen,busy:!!file.job,queued:file.queue.length,current:file.job?jobInfo(file.job.r):null,lastCheck:file.lastCheck||null};
+}
+function resolveFile(target) {
+  if (files.has(target)) return files.get(target);
+  if (typeof target!=='string') return;
+  let field,value;
+  if (target.startsWith('name:')) {field='name';value=target.slice(5);}
+  else if (target.startsWith('key:')) {field='fileKey';value=target.slice(4);}
+  else {
+    let url;
+    try {url=new URL(target);} catch {return;}
+    if (url.protocol!=='https:' || !['www.figma.com','figma.com'].includes(url.hostname)) return;
+    const m=url.pathname.match(/^\/(?:file|design|slides|deck|proto)\/([A-Za-z0-9]+)(?:\/branch\/([A-Za-z0-9]+))?(?:\/|$)/);
+    if (!m) return;
+    field='fileKey';value=m[2] || m[1];
+  }
+  const matches=[...files.values()].filter(f=>f[field]===value && value);
+  if (matches.length>1) fail(409,'Ambiguous target. Copy the connection ID from the intended file.');
+  return matches[0];
 }
 function verifyFile(file) {
+  if (file.paused || file.job?.r.state==='running' && file.job.restored) return Promise.reject(new Error('File is paused or recovering an edit'));
   if (file.checking) return file.checking;
   const start=performance.now();
-  // Concurrent observers can share the same read-only probe.
-  file.checking=agent('/run',{file:file.id,commands:[{op:'read',id:'$page',childCount:false}]}).then(reply=>{
+  file.checking=agent('/run',{file:file.id,actor:'Connection check',commands:[{op:'read',id:'$page',childCount:false}]}).then(reply=>{
     const page=reply.results?.[0];
     if (!reply.ok || page?.type!=='PAGE') fail(502,'The editor could not confirm its current page.');
     file.lastCheck={at:Date.now(),ms:Math.max(1,Math.round(performance.now()-start)),page:page.name};
@@ -79,42 +144,79 @@ function verifyFile(file) {
   }).finally(()=>{file.checking=null;});
   return file.checking;
 }
-function wake(file, value) {
+function wake(file,value) {
   if (!file.poll) return;
-  const poll = file.poll;
-  file.poll = null;
-  clearTimeout(poll.timer);
-  send(poll.res, 200, value);
+  const poll=file.poll;file.poll=null;clearTimeout(poll.timer);send(poll.res,200,value);
 }
 function dispatch(file) {
-  const job = file.job;
-  if (!file.poll || !job || job.sent) return;
-  job.sent = true;
-  wake(file, {job:{id:job.id, commands:job.commands}});
+  if (file.paused || file.job || !file.poll || !file.queue.length) return;
+  const job=file.queue[0], r=job.r;
+  if (Date.now()>=r.deadline) return finishJob(file,job,'expired',504,{error:'Expired before dispatch.'});
+  file.queue.shift();file.job=job;
+  const needsAck=file.protocol>=3 && !r.transient;
+  if (needsAck) {
+    r.state='offered';r.offer=randomUUID();job.offers=(job.offers||0)+1;writeRecord(r);
+    clearTimeout(job.timer);
+    job.timer=setTimeout(()=>releaseOffer(file,job),Math.min(3000,Math.max(1,r.deadline-Date.now())));
+  } else startJob(file,job);
+  wake(file,{job:{id:r.id,actor:r.actor,label:r.label,started:r.started || Date.now(),deadline:r.deadline,assets:r.assets,commands:job.commands,offer:r.offer,needsAck}});
 }
-function settle(file, status, value, advance = true) {
-  const job = file.job;
-  if (!job) return;
+function startJob(file,job) {
+  Object.assign(job.r,{state:'running',started:Date.now(),deadline:Date.now()+job.r.timeout});
+  writeRecord(job.r);arm(file,job);
+}
+function releaseOffer(file,job) {
+  if (file.job!==job || job.r.state!=='offered') return;
+  if (job.offers>=3 || Date.now()>=job.r.deadline) return finishJob(file,job,'expired',504,{error:'No panel acknowledged this job. No commands ran.'});
+  file.job=null;job.r.state='queued';writeRecord(job.r);file.queue.unshift(job);arm(file,job);dispatch(file);
+}
+function finishJob(file,job,state,status,value) {
+  complete(job.r,state,status,value);
   clearTimeout(job.timer);
-  file.job = null;
-  remember(job, status, value);
-  send(job.res, status, value);
-  if (advance) next(file);
+  if (file.job===job) file.job=null;
+  else file.queue=file.queue.filter(j=>j!==job);
+  for (const res of job.waiters) send(res,status,value);
+  dispatch(file);
 }
-function drop(file) {
-  wake(file, {});
-  for (const job of file.queue.splice(0)) { clearTimeout(job.timer); send(job.res,410,{error:'File disconnected before dispatch.'}); }
-  settle(file, 410, {error:file.job?.sent ? 'File disconnected after dispatch. Inspect it before retrying.' : 'File disconnected before dispatch.'});
-  files.delete(file.id);
+function arm(file,job) {
+  clearTimeout(job.timer);
+  job.timer=setTimeout(()=>{
+    if (file.job===job) return drop(file,'Run deadline passed after dispatch. Inspect the canvas before retrying.');
+    finishJob(file,job,'expired',504,{error:'Expired in the queue before dispatch.'});
+  },Math.max(1,job.r.deadline-Date.now()));
+}
+function drop(file,reason='File disconnected after dispatch. Inspect the canvas before retrying.') {
+  file.paused=true;wake(file,{});
+  for (const job of file.queue.slice()) finishJob(file,job,'cancelled',410,{error:'File disconnected before dispatch.'});
+  if (file.job) {const ran=file.job.r.state==='running';finishJob(file,file.job,ran?'unknown':'cancelled',410,{error:ran?reason:'Closed before acknowledgement. No commands ran.'});}
+  files.delete(file.id);remove('sessions',file.id);
+}
+function cancelJob(r) {
+  if (r.state==='cancelled') return;
+  if (!['queued','offered'].includes(r.state)) fail(409,'This job was already dispatched or finished. Only queued work can be cancelled.');
+  const f=files.get(r.file),job=[f.job,...f.queue].find(j=>j?.r===r);
+  finishJob(f,job,'cancelled',409,{error:'Cancelled before dispatch.'});
 }
 function expire() {
-  for (const [id,item] of recent) if (item.until <= Date.now()) forget(id);
-  for (const file of files.values()) {
-    if (Date.now() - file.seen > (file.job?.sent ? 70000 : 32000)) drop(file);
+  const now=Date.now();
+  for (const r of records.values()) if (terminal(r) && r.until<=now) forgetRecord(r);
+  trimOutputs(records);pruneHistory();
+  for (const f of files.values()) if (!f.job && now-f.seen>32000) drop(f);
+}
+for (const f of restore('sessions')) files.set(f.id,{...f,queue:[],poll:null,job:null,checkpoint:f.seen});
+for (const r of restore('receipts')) {
+  if (terminal(r) && r.until<=Date.now()) {remove('receipts',r.id);continue;}
+  records.set(r.id,r);recent.set(recordKey(r.file,r.requestId),r);
+  if (terminal(r)) {if (!archive.has(r.id)) archiveJob(r);continue;}
+  const f=files.get(r.file);
+  if (['queued','offered'].includes(r.state)) complete(r,'cancelled',409,{error:'Helper restarted before dispatch. Submit a new job to run it.'});
+  else if (!f || r.deadline<=Date.now()) complete(r,'unknown',409,{error:'Completion is unknown. Inspect the canvas before retrying.'});
+  else {
+    f.job={r,restored:true,waiters:new Set()};arm(f,f.job);
   }
 }
-setInterval(expire, 5000).unref();
-
+expire();
+setInterval(expire,5000).unref();
 const pluginHandler = handler(async (req, res) => {
   if (!['127.0.0.1:' + port,'localhost:' + port].includes(req.headers.host)) fail(403,'Unexpected host');
   const origin = req.headers.origin;
@@ -150,23 +252,53 @@ const pluginHandler = handler(async (req, res) => {
     return send(res,200,{key});
   }
   if (!equal(req.headers.authorization, 'Bearer ' + key)) fail(401, 'Pair this Figma installation.');
-  expire();
   if (req.url === '/connect') {
     if (!['slides','figma'].includes(data.editor) || typeof data.name !== 'string') fail(400,'Missing editor or file name');
-    if (files.size >= 4) fail(409,'All four connections are in use. Close a bridge panel to free one.');
+    expire();
+    if (data.fileKey && [...files.values()].some(f=>f.fileKey===data.fileKey)) fail(409,'This file already has a connected panel. Use the existing target.');
+    if (files.size >= capacity) fail(409,'Connection limit reached. Close a bridge panel to free one.');
     const file = {id:randomUUID(), secret:randomBytes(24).toString('hex'), name:data.name.slice(0,200), editor:data.editor, page:String(data.page || '').slice(0,200), seen:Date.now(), job:null, poll:null, queue:[]};
-    files.set(file.id,file);
+    file.fileKey=typeof data.fileKey==='string'?data.fileKey.slice(0,160):null;
+    file.protocol=[2,3].includes(data.protocol)?data.protocol:1;file.paused=false;trackSession(file);files.set(file.id,file);
     return send(res,200,{id:file.id, secret:file.secret});
   }
   const file = files.get(data.id);
   if (!file || !equal(file.secret, data.secret)) fail(410,'File connection expired');
   file.seen = Date.now();
+  if (Date.now()-file.checkpoint>10000) trackSession(file);
+  if (req.url==='/ack') {
+    const job=file.job;
+    if (!job || job.r.id!==data.jobId || job.r.offer!==data.offer || !['offered','running'].includes(job.r.state)) return send(res,200,{go:false});
+    if (job.r.state==='offered') {
+      if (file.paused) {releaseOffer(file,job);return send(res,200,{go:false});}
+      startJob(file,job);
+    }
+    return send(res,200,{go:true,started:job.r.started,deadline:job.r.deadline});
+  }
+  if (req.url==='/activity') {
+    const live=[file.job,...file.queue].filter(Boolean).map(j=>jobInfo(j.r));
+    const past=historyPage(file,data);
+    return send(res,200,{...past,jobs:[...(past.offset?[]:live),...past.jobs]});
+  }
+  if (req.url==='/cancel') {
+    const r=file.queue.find(j=>j.r.id===data.jobId)?.r || records.get(data.jobId);
+    if (!r || r.file!==file.id) fail(404,'Unknown job in this file');
+    cancelJob(r);return send(res,200,jobInfo(r));
+  }
+  if (req.url==='/state') {
+    if (typeof data.paused==='boolean') {file.paused=data.paused;trackSession(file);wake(file,{paused:file.paused});}
+    return send(res,200,info(file));
+  }
+  if (req.url==='/asset') {
+    if (!file.job || file.job.r.id!==data.jobId || !file.job.r.assets.includes(data.sha)) fail(403,'Asset is outside this job');
+    return send(res,200,{base64:readAsset(data.sha)});
+  }
   if (req.url === '/check') return send(res,200,await verifyFile(file));
   if (req.url === '/poll') {
     if (typeof data.page === 'string') file.page = data.page.slice(0,200);
-    if (typeof data.name === 'string') file.name = data.name.slice(0,200);
-    wake(file,{});
-    const poll = {res, timer:setTimeout(() => wake(file,{}), 10000)};
+    if (typeof data.name === 'string' && data.name!==file.name) {file.name=data.name.slice(0,200);trackSession(file);}
+    wake(file,{paused:file.paused});
+    const poll = {res, timer:setTimeout(() => wake(file,{paused:file.paused}), 10000)};
     file.poll = poll;
     res.once('close', () => {
       clearTimeout(poll.timer);
@@ -175,9 +307,11 @@ const pluginHandler = handler(async (req, res) => {
     return dispatch(file);
   }
   if (req.url === '/result') {
-    if (!file.job || file.job.id !== data.jobId || !file.job.sent) fail(409,'Job is no longer pending');
-    if (typeof data.result?.ok !== 'boolean') fail(400,'Invalid result');
-    settle(file,200,data.result);
+    const r=records.get(data.jobId);
+    if (r && r.file===file.id && ['finished','failed'].includes(r.state)) return send(res,200,{received:true});
+    if (!file.job || file.job.r.state!=='running' || file.job.r.id!==data.jobId) fail(409,'Job is no longer running');
+    if (typeof data.result?.ok!=='boolean') fail(400,'Invalid result');
+    finishJob(file,file.job,data.result.ok?'finished':'failed',200,data.result);
     return send(res,200,{received:true});
   }
   if (req.url === '/disconnect') { drop(file); return send(res,200,{}); }
@@ -185,9 +319,31 @@ const pluginHandler = handler(async (req, res) => {
 });
 const plugin = http.createServer(pluginHandler);
 
+const readOps=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export']);
 const control = http.createServer(handler(async (req,res) => {
   const data = await body(req);
-  expire();
+  if (req.url==='/resolve') {
+    const file=resolveFile(data.file);
+    if (!file) fail(404,'File is disconnected or the target did not match. Use Copy target in the intended file.');
+    return send(res,200,{id:file.id});
+  }
+  if (req.url==='/doctor') {
+    const result=await Promise.all([...files.values()].map(async f=>{
+      const snapshot=info(f);
+      let state=f.protocol<2?'outdated':f.paused?'paused':f.job || f.queue.length?'busy':'idle';
+      if (state==='busy' && Date.now()-f.seen>65000) state='unverified';
+      if (state==='idle') {
+        let timer;
+        try {
+          await Promise.race([verifyFile(f),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Probe timed out')),2000);})]);
+          state='verified';
+        } catch {state='unverified';}
+        finally {clearTimeout(timer);}
+      }
+      return {...snapshot,health:state,lastCheck:f.lastCheck || null};
+    }));
+    return send(res,200,{capacity,files:result});
+  }
   if (req.url === '/pending') return send(res,200,{requests:openRequests().map(({id,name,editor})=>({id,name,editor}))});
   if (req.url === '/approve') {
     openRequests();
@@ -198,61 +354,80 @@ const control = http.createServer(handler(async (req,res) => {
   }
   if (req.url === '/files') {
     const connected=[...files.values()];
-    if (data.verify!==true) return send(res,200,{capacity:4,files:connected.map(info)});
+    if (data.verify!==true) return send(res,200,{capacity,files:connected.map(info)});
     const checked=await Promise.all(connected.map(async file=>{
       try {await verifyFile(file);return {...info(file),verified:true};}
       catch(error) {return {...info(file),verified:false,error:error.message};}
     }));
-    return send(res,200,{capacity:4,files:checked});
+    return send(res,200,{capacity,files:checked});
   }
   if (req.url === '/pair') {
     pairing = {code:String(randomInt(10000000,100000000)), until:Date.now()+300000, attempts:5};
     return send(res,200,{code:pairing.code, validForSeconds:300});
   }
-  if (req.url !== '/run') fail(404,'Unknown agent route');
-
-  if (!Array.isArray(data.commands) || data.commands.length < 1 || data.commands.length > 100) fail(400,'Send 1–100 commands per request');
-  let cacheId, signature;
-  if (data.requestId !== undefined) {
-    if (typeof data.requestId !== 'string' || !/^[A-Za-z0-9._-]{1,96}$/.test(data.requestId)) fail(400,'Invalid requestId');
-    cacheId = data.file + '/' + data.requestId;
-    signature = digest(JSON.stringify(data.commands)).toString('hex');
-    const saved = recent.get(cacheId);
-    if (saved) {
-      if (signature !== saved.signature) fail(409,'This requestId already identifies a different batch');
-      return send(res,saved.status,saved.value);
-    }
+  if (req.url==='/asset') {
+    const pinned=new Set();
+    for (const r of records.values()) if (!terminal(r)) for (const id of r.assets) pinned.add(id);
+    return send(res,200,putAsset(data.sha,data.base64,pinned));
   }
-  const file = files.get(data.file);
-  if (!file) fail(404,'Choose a currently connected file ID from files.');
-  if (cacheId && [file.job,...file.queue].some(job=>job && job.cacheId===cacheId)) fail(409,'Request with this ID is already in progress.');
-  if (file.queue.length >= 16) fail(429,'File queue is full. Wait for the current requests.');
-  const job = {id:randomUUID(), res, commands:data.commands, sent:false, cacheId, signature};
-  file.queue.push(job);
-  job.timer = setTimeout(() => {
-    if (file.job === job) {
-      if (job.sent) {
-        // Do not release queued writes into a file whose last result is unknown.
-        return drop(file);
-      }
-      return settle(file,504,{error:'No commands were dispatched before timeout.'});
+  if (req.url==='/history') {
+    const f=resolveFile(data.file) || (data.file?{id:data.file,fileKey:String(data.file).startsWith('key:')?data.file.slice(4):null}:null);
+    return send(res,200,historyPage(f,data));
+  }
+  if (req.url==='/jobs') {
+    const filter=resolveFile(data.file)?.id || data.file;
+    const list=[...records.values()].filter(r=>(!filter || r.file===filter) && r.actor!=='Connection check');
+    return send(res,200,{jobs:list.sort((a,b)=>b.queuedAt-a.queuedAt).slice(0,100).map(jobInfo)});
+  }
+  if (req.url==='/job' || req.url==='/cancel') {
+    const r=data.id?records.get(data.id):recent.get(recordKey(resolveFile(data.file)?.id || data.file,data.requestId));
+    if (!r) fail(404,'No retained job with that ID');
+    if (req.url==='/cancel') cancelJob(r);
+    return send(res,200,{...jobInfo(r),status:r.status,result:resultOf(r)});
+  }
+  if (req.url==='/pause') {
+    const f=resolveFile(data.file);if (!f) fail(404,'Unknown file');
+    if (typeof data.paused!=='boolean') fail(400,'Supply paused');
+    f.paused=data.paused;trackSession(f);wake(f,{paused:f.paused});return send(res,200,info(f));
+  }
+  if (req.url !== '/run') fail(404,'Unknown agent route');
+  if (!Array.isArray(data.commands) || !data.commands.length || data.commands.length>100) fail(400,'Send 1–100 commands per request');
+  const requestId=data.requestId===undefined?randomUUID():data.requestId;
+  if (typeof requestId!=='string' || !/^[A-Za-z0-9._-]{1,96}$/.test(requestId)) fail(400,'Invalid requestId');
+  const file=resolveFile(data.file);
+  const identity=file?.id || data.file;
+  const signature=digest(JSON.stringify(data.commands)).toString('hex');
+  const saved=recent.get(recordKey(identity,requestId));
+  if (saved) {
+    if (saved.signature!==signature) fail(409,'This requestId already identifies a different batch');
+    if (data.detach) {
+      if (!terminal(saved)) [file.job,...file.queue].find(j=>j?.r===saved).detached=true;
+      return send(res,200,jobInfo(saved));
     }
-    file.queue = file.queue.filter(entry => entry !== job);
-    send(res,504,{error:'Timed out in queue before dispatch.'});
-  },60000);
-  res.on('close', () => {
-    if (job.sent) return;
-    clearTimeout(job.timer);
-    file.queue = file.queue.filter(entry => entry !== job);
-    if (file.job === job) settle(file,499,{});
-  });
-  next(file);
-}));
-function next(file) {
-  if (file.job || !file.queue.length) return;
-  file.job = file.queue.shift();
+    if (terminal(saved)) return send(res,saved.status,resultOf(saved));
+    const job=[file.job,...file.queue].find(j=>j?.r===saved);
+    addWaiter(file,job,res);
+    return;
+  }
+  if (!file) fail(404,'Choose a currently connected file ID, exact name: target, or Figma URL.');
+  if (file.queue.length>=16) fail(429,'File queue is full. Wait for existing requests.');
+  const transient=!data.requestId && !data.detach && data.commands.every(c=>readOps.has(c?.op));
+  if (!transient && records.size>=2048) fail(429,'Receipt capacity reached. Wait for a receipt to expire.');
+  const timeout=data.timeoutMs??(data.commands.some(c=>c?.op==='script')?600000:60000);
+  if (!Number.isInteger(timeout) || timeout<1000 || timeout>3600000) fail(400,'timeoutMs must be 1,000–3,600,000');
+  const actor=String(data.actor || 'Local agent').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,80) || 'Local agent';
+  const assets=jobAssets(data.commands);
+  if (assets.length && file.protocol<2) fail(409,'Reopen the updated Figma plugin to use assets and scripts.');
+  const label=String(data.label || [...new Set(data.commands.map(c=>c?.op || 'command'))].slice(0,3).join(', ')+' · '+data.commands.length+' command'+(data.commands.length===1?'':'s')).replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,120);
+  const r={id:randomUUID(),requestId,file:file.id,fileKey:file.fileKey,fileName:file.name,state:'queued',actor,label,signature,assets,
+    queuedAt:Date.now(),deadline:Date.now()+60000,timeout,transient};
+  writeRecord(r);
+  const job={r,commands:data.commands,waiters:new Set(),detached:data.detach===true};
+  file.queue.push(job);arm(file,job);
+  if (data.detach) send(res,200,jobInfo(r));
+  else addWaiter(file,job,res);
   dispatch(file);
-}
+}));
 
 // Bind TCP first. A second process must never unlink the active agent socket.
 plugin.listen(port,'127.0.0.1', () => {

@@ -19,7 +19,8 @@ const writable = new Set((
 const readable = new Set(Array.from(writable).concat(['id','type','width','height','absoluteBoundingBox','absoluteTransform']));
 function assert(condition, message) { if (!condition) throw Error(message); }
 function summary(n) { return {id:n.id, type:n.type, name:n.name}; }
-function meta() { return {name:figma.root.name, editor:figma.editorType, page:figma.currentPage.name}; }
+function meta() { let fileKey=null;try {fileKey=figma.fileKey || null;} catch {}
+  return {name:figma.root.name, editor:figma.editorType, page:figma.currentPage.name,fileKey}; }
 function integer(val, fallback, min, max) {
   if (val === undefined) return fallback;
   assert(Number.isInteger(val) && val >= min && val <= max, 'Expected an integer between ' + min + ' and ' + max);
@@ -341,8 +342,63 @@ async function finishEdit(c,refs) {
   return {id,state:complete,changed:p.changed.length};
 }
 
+// The helper stages content by digest. The panel transfers only missing bytes.
+const assetCache=new Map();
+let assetBytes=0;
+function stageAssets(incoming,required) {
+  const pinned=new Set(required || []);
+  for (const id of Object.keys(incoming || {})) {
+    if (!pinned.has(id) || assetCache.has(id)) continue;
+    const bytes=figma.base64Decode(incoming[id]);
+    assetCache.set(id,{bytes});assetBytes+=bytes.length;
+  }
+  for (const id of pinned) {
+    const item=assetCache.get(id);
+    assert(item,'A required asset was evicted. Retry before editing.');
+    assetCache.delete(id);assetCache.set(id,item);
+  }
+  for (const [id,item] of assetCache) {
+    if (assetBytes<=24*1024*1024 && assetCache.size<=128) break;
+    if (!pinned.has(id)) {assetCache.delete(id);assetBytes-=item.bytes.length;}
+  }
+}
+function nativeAsset(id) {
+  const a=assetCache.get(id);assert(a,'Missing staged asset');return a;
+}
+function nativeImage(id) {
+  const a=nativeAsset(id);
+  if (!a.image) a.image=figma.createImage(a.bytes);
+  return a.image;
+}
+function scriptText(bytes) {
+  // Figma's plugin VM does not provide TextDecoder on all desktop versions.
+  let parts=[];
+  for (let i=0;i<bytes.length;i+=4096) parts.push(String.fromCharCode.apply(null,bytes.subarray(i,i+4096)));
+  return decodeURIComponent(parts.join('').replace(/[\x80-\xff%]/g,c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0')));
+}
+async function nativeScript(c) {
+  const src=nativeAsset(c.source);
+  assert(src.bytes.length<=512*1024,'Script exceeds 512 KiB');
+  if (!src.run) {
+    const code=scriptText(src.bytes);
+    // Source is explicitly registered by a local client and runs in Figma's plugin sandbox.
+    const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+    src.run=typeof AsyncFunction==='function'?new AsyncFunction('figma','bridge','args',code):
+      eval('(async function(figma, bridge, args){'+code+'\n})');
+  }
+  const files=c.attachments || {};
+  function attachment(name) {assert(Object.prototype.hasOwnProperty.call(files,name),'Unknown attachment '+name);return files[name];}
+  const bridge={names:Object.keys(files),file:name=>nativeAsset(attachment(name)).bytes.slice(),image:name=>nativeImage(attachment(name))};
+  const result=await src.run(figma,bridge,c.args===undefined?null:c.args);
+  if (result===undefined) return null;
+  const plain=JSON.stringify(result);
+  assert(plain && plain.length<10000000,'Script returned too much data or a non-JSON value');
+  return JSON.parse(plain);
+}
+
 async function execute(c, refs) {
   assert(c && typeof c.op === 'string','Each command needs an op');
+  if (c.op === 'script') return nativeScript(c);
   if (c.op === 'query') return queryLayers(c,refs);
   if (c.op === 'history') {forgetExpired();return Array.from(previews.values()).reverse().map(previewInfo);}
   if (c.op === 'inspectPlan') return inspectPreview(c,refs);
@@ -409,8 +465,8 @@ async function execute(c, refs) {
   if (c.op === 'update') await applyProps(node,c.props);
   else if (c.op === 'move') place(node, await lookup(c.parent,refs), c.index);
   else if (c.op === 'imageFill') {
-    assert('fills' in node && typeof c.base64 === 'string','Expected a fillable node and base64 image data');
-    const image = figma.createImage(figma.base64Decode(c.base64));
+    assert('fills' in node && (c.asset || typeof c.base64 === 'string'),'Expected a fillable node and base64 image data');
+    const image = c.asset ? nativeImage(c.asset) : figma.createImage(figma.base64Decode(c.base64));
     node.fills = [{type:'IMAGE',imageHash:image.hash,scaleMode:c.scaleMode || 'FILL'}];
   } else if (c.op === 'export') {
     const format = c.format || 'PNG';
@@ -439,7 +495,7 @@ async function execute(c, refs) {
   } else throw Error('Unknown command: ' + c.op);
   return summary(node);
 }
-const mutations = new Set(['create','clone','svg','instance','update','move','imageFill','delete','transition']);
+const mutations = new Set(['create','clone','svg','instance','update','move','imageFill','delete','transition','script']);
 async function batch(commands) {
   const refs = {aliases:new Map(), nodes:new Map()}, results = [];
   let modifying = false;
@@ -466,7 +522,11 @@ figma.ui.onmessage = async msg => {
   if (msg.type === 'size' && Number.isFinite(msg.height)) figma.ui.resize(356,Math.max(200,Math.min(600,Math.ceil(msg.height))));
   if (msg.type === 'run') {
     const run = async () => {
-      const result = await batch(msg.commands);
+      let result;
+      try {
+        if (msg.probe) result={ok:true,missing:msg.probe.filter(id=>!assetCache.has(id))};
+        else {stageAssets(msg.incoming,msg.required);result=await batch(msg.commands);}
+      } catch (error) {result={ok:false,error:String(error.message || error)};}
       figma.ui.postMessage({type:'result',request:msg.request,result});
     };
     serial = serial.then(run,run);

@@ -1,8 +1,8 @@
 # pitch.dog bridge
 
-Edit Figma Design files and Slides decks from Codex, Claude, or a local CLI on macOS. Open the bridge in up to four files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
+Edit Figma Design files and Slides decks from Codex, Claude, or a local CLI on macOS. Open the bridge in up to six files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
 
-This is the v3 release. If you already use the v2 Python helper, install v3 in a fresh folder. The old helper generates a private `plugin/` folder containing a device secret. Keeping the checkouts separate lets existing scripts continue using v2.
+This is the v3.1 release. If you already use the v2 Python helper, install v3 in a fresh folder. The old helper generates a private `plugin/` folder containing a device secret. Keeping the checkouts separate lets existing scripts continue using v2.
 
 ## Install on macOS
 
@@ -21,7 +21,7 @@ Select a frame or slide, click **Copy target**, and paste it into your agent cha
 
 Open **Review bulk edits** in Figma to see the affected layers and their before-and-after values. Apply the preview there or ask the agent to apply it. You can revert a specific bulk edit while its receipt is still available. If a targeted value changed in the meantime, the bridge reports the conflict. Each running panel holds up to 16 receipts, each valid for 15 minutes after preview, application, or reversal.
 
-Open the plugin in a second file to work across documents. For example, ask your agent to find all headings containing “Launch” across the connected files. Both clients can call the same four tools, `pitchdog_files`, `pitchdog_find`, `pitchdog_edit`, and `pitchdog_guide`. [Command reference and examples](COMMANDS.md)
+Open the plugin in a second file to work across documents. For example, ask your agent to find all headings containing “Launch” across the connected files. Both clients can call the same five tools, `pitchdog_files`, `pitchdog_find`, `pitchdog_edit`, `pitchdog_jobs`, and `pitchdog_guide`. [Command reference and examples](COMMANDS.md)
 
 ## Local connections and VPNs
 
@@ -43,15 +43,22 @@ node --test test/verify.mjs
 
 The integration suite starts an isolated local service and runs the production plugin scripts against simulated Design and Slides editors. It covers pairing, four concurrent files, queued writes, conflict detection, retry behavior, and clipboard editing. The benchmark guide documents a live Design run and identifies which Slides checks used a simulator. [Benchmarks and methodology](SCORECARD.md)
 
+## Jobs and history
+
+Pause one file from its panel while the other five continue. Open **Job history** to see who requested an edit, what it did, when it ran, and how it ended. Search by agent or task, cancel queued work, or copy a job ID for your agent. The timeline keeps up to seven days of activity, and exact results are available for 15 minutes. Bulk previews and their revert controls live in **Review bulk edits**.
+
+For a long edit, ask Codex or Claude to submit it as a detached job and give it a short task title. You can close the chat and retrieve the result later. If you get stuck connecting, run `~/.local/bin/pitchdog doctor` or ask an agent to diagnose the connection. It identifies pairing, paused files, outdated panels and canvases that did not answer.
+
 ## What changed from v2
 
-| Workflow | v2 Python bridge | v3 bridge |
+| Workflow | v2 Python bridge | v3.1 bridge |
 | --- | --- | --- |
-| Long-running jobs | A job reports heartbeats. A running plugin can reconnect after a helper crash and deliver its result to a waiting client. | A batch has a bounded lifetime. After an uncertain result, inspect the canvas before retrying. |
-| Sharing a file between agents | The panel can pause one file, show which chat is working and display elapsed time. | The panel can copy the exact selection, test the connection, show proposed changes, and revert a selected bulk edit. |
-| Existing scripts and assets | Run custom Plugin API scripts, attach local files by name, and address files by Figma URL or key. | Codex and Claude share a built-in command set for Design and Slides, including guarded edits, search, image fills, and export. |
+| Recovery | Heartbeats recover running jobs. New work waits for a global settling period after a helper crash. | The helper records which file owns each dispatched job. Other open files can immediately accept new work. A lost result acknowledgement is retryable. |
+| Sharing a file | Per-file pause, chat name and elapsed time. | Per-file pause, named jobs, cancellation before execution, searchable history, and a panel for reviewing or reverting guarded bulk edits. |
+| Scripts and assets | Native scripts, named local attachments, file URLs and project targeting. Attachments accompany every submission. | Native scripts, named attachments cached by content, Figma URL and branch-key targeting, project pins, and one-command export. |
+| Client support | Python CLI and scripting. | Codex and Claude tools, macOS CLI, Design and Slides, and an offline clipboard workflow for typed commands. |
 
-The [original v2 source and usage guide](https://github.com/bomkino/figma-bridge/tree/legacy-v2) remain available for existing scripts. Historical v2 commands and file keys belong to that version. For each v3 session, copy a target from the panel or call `pitchdog_files` to get the active connection ID.
+Existing Python integrations can continue to use the [v2 branch](https://github.com/bomkino/figma-bridge/tree/legacy-v2). For v3.1 script examples, job commands and exact retention limits, see the [command guide](COMMANDS.md). The [performance audit](SCORECARD.md) includes the recovery and attachment comparisons.
 
 ## License
 

@@ -2,7 +2,30 @@
 
 The unit of work is a designer’s request, such as “change these 500 markers to half opacity and let me undo just that change.” The comparison uses the existing bridge’s batched commands. Command size, elapsed time, correctness and recovery are measured independently.
 
-## Acceptance criteria and results
+## v3.1 audit of the original bridge and the editing journey
+
+| User journey | Acceptance target | Observed result |
+| --- | --- | --- |
+| Resume after a helper crash | At least 100× lower median wait to complete the first fresh job on an already-open, idle canvas against v2. | v2 took **65.164 s** in one baseline trial. v3.1 took **360.9 ms median**, **405.5 ms p95** and **412.4 ms maximum** across 100 abrupt restarts. Median ratio **181×**. |
+| Reuse the same attachment | At least 100× fewer encoded attachment bytes for 200 uses in one open file. | A 128 KiB attachment produced **34,952,800** base64 bytes from the v2 client. v3.1 transferred **174,764** attachment bytes to the panel once. The script read the expected bytes on all 200 runs. Payload ratio **200×**. |
+| Recover a running edit | One canvas mutation when the helper dies after dispatch, or the result acknowledgement gets lost. | The original caller recovered the clone result. Replaying the same request ID produced the same result. A second file continued editing during recovery. A delayed offer could not run after its replacement was acknowledged. |
+| Manage parallel editing | Six panels can edit concurrently, five continue when one pauses, and a seventh receives a capacity error. | Six simulated panels across both editor types created native-model nodes in the correct files. Five completed reads while the sixth was paused. |
+| Come back to an edit | See who requested it, find it after reopening the file, cancel waiting work and retrieve a completed result after restart. | Verified file-isolated search, pagination, cancellation in the panel, history after result expiry, and recovery of a 1.2-million-character detached result. |
+| Set up or switch projects | Diagnose the connection, pin an exact target, attach a local file, and save an export directly. | The CLI project pin and script ran through the real client entry point. A live desktop Design file ran a UTF-8 script with an attachment, exported a PNG and confirmed a cancelled change had left the layer untouched. |
+
+The restart test kills the isolated helper process with SIGKILL and times the interval through the first successful new command. v2 uses its stock simulated window and production 65-second settling setting. v3.1 uses the production HTML panel and canvas scripts with simulated editors. These figures measure helper recovery on this Mac. Launch-agent scheduling, arbitrary script execution speed, Figma rendering and recovery after powering down the entire machine were outside the measurement.
+
+The attachment comparison counts the base64 field for the reused binary. It excludes the script, hashes, JSON envelopes and protocol overhead. v2 uses the original client serializer with a recording transport. v3.1 counts actual helper-to-panel asset fetches. Reopening a plugin or evicting its asset cache requires another transfer.
+
+To reproduce, clone the original branch into a sibling directory. From the v3.1 checkout run:
+
+```sh
+git clone --branch legacy-v2 https://github.com/bomkino/figma-bridge.git ../bridge-v2-baseline
+python3 test/legacy-baseline.py ../bridge-v2-baseline --restart
+PITCHDOG_CRASH_TRIALS=100 node --test test/verify.mjs
+```
+
+## v3.0 canvas benchmarks
 
 | Category | Acceptance criterion | Observed result |
 | --- | --- | --- |
