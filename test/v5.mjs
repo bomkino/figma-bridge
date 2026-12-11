@@ -8,6 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
 import {version, atLeast} from '../bridge/shared.mjs';
 import {loadGuide, extractImages, promptList, getPrompt, instructions} from '../bridge/kit.mjs';
 
@@ -300,6 +301,22 @@ test('agent kit: topic guide, slash-command prompts, images out of JSON and comp
   assert.ok(instructions.length<1600);
 });
 
+test('the panel sets type in the pinned pitch.dog type system, with the governed font files', ()=>{
+  const html=fs.readFileSync(path.join(base,'plugin/ui.html'),'utf8');
+  const css=fs.readFileSync(path.join(base,'bridge/fonts/pitchdog-ui.css'),'utf8');
+  const pin=JSON.parse(fs.readFileSync(path.join(base,'bridge/fonts/type-system.json'),'utf8'));
+  assert.equal(pin.tag,'v13.1.1');assert.match(pin.commit,/^[0-9a-f]{40}$/);
+  // The role layer is the canonical file, unchanged, and the panel names the commit it came from.
+  assert.ok(html.includes('<style id="pd-ui">\n'+css+'</style>'));assert.ok(html.includes(pin.commit));
+  for (const f of pin.files) assert.equal(createHash('sha256').update(fs.readFileSync(path.join(base,'bridge/fonts',f.file))).digest('hex'),f.sha256);
+  const roles=new Set([...css.matchAll(/data-pd-ui="([a-z-]+)"/g)].map(m=>m[1]));
+  const used=[...html.matchAll(/data-pd-ui(?:="|',')([a-z-]+)/g)].map(m=>m[1]);
+  assert.ok(used.length>30);
+  for (const role of used) assert.ok(roles.has(role),'Unknown type role '+role);
+  // An unlayered font reset on controls would silently beat every role in the layer.
+  assert.doesNotMatch(html,/\nbutton,input,textarea,select \{font:inherit/);
+});
+
 test('targets: one open file needs no ID, short IDs and loose names resolve, and a reopened panel keeps the old ID working', {timeout:30000}, async t=>{
   const probe=net.createServer();await new Promise(done=>probe.listen(0,'127.0.0.1',done));
   const port=probe.address().port;await new Promise(done=>probe.close(done));
@@ -318,6 +335,14 @@ test('targets: one open file needs no ID, short IDs and loose names resolve, and
   const {code}=(await control('/pair')).data;
   const plugin=(route,data,key)=>fetch('http://localhost:'+port+route,{method:'POST',headers:{'content-type':'application/json',Origin:'null',...(key?{Authorization:'Bearer '+key}:{})},body:JSON.stringify(data)}).then(async r=>({status:r.status,data:await r.json()}));
   const key=(await plugin('/pair',{code})).data.key;
+  // The panel's fonts come from the helper, byte for byte, readable from the plugin frame's null origin.
+  const pin=JSON.parse(fs.readFileSync(path.join(base,'bridge/fonts/type-system.json'),'utf8'));
+  for (const f of pin.files) {
+    const font=await fetch('http://localhost:'+port+'/fonts/'+f.file,{headers:{Origin:'null'}});
+    assert.equal(font.status,200);assert.equal(font.headers.get('content-type'),'font/woff2');assert.equal(font.headers.get('access-control-allow-origin'),'null');
+    assert.equal(createHash('sha256').update(Buffer.from(await font.arrayBuffer())).digest('hex'),f.sha256);
+  }
+  assert.equal((await fetch('http://localhost:'+port+'/fonts/pd-head.woff2')).status,405);
   assert.match((await control('/resolve',{})).data.error,/No Figma file is connected/);
   const deck=(await plugin('/connect',{name:'Negus pitch deck',editor:'slides',fileKey:'DeckKey',protocol:4,selection:{count:2,layers:[{id:'1:2',type:'FRAME',name:'Cover'},{id:'1:3',type:'TEXT',name:'Title'}]}},key)).data;
   assert.equal((await control('/resolve',{})).data.id,deck.id);

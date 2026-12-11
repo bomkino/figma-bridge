@@ -93,6 +93,17 @@ function send(res, status, value) {
   res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
   res.end(JSON.stringify(value));
 }
+// The panel sets its type in the studio's own fonts. The helper serves the two governed files unchanged.
+const fonts = new Map();
+function sendFont(res, name) {
+  if (!fonts.has(name)) {
+    try {fonts.set(name, fs.readFileSync(new URL('./fonts/' + name + '.woff2', import.meta.url)));}
+    catch {fail(404, 'Font not installed. Run Install.command again.');}
+  }
+  const data = fonts.get(name);
+  res.writeHead(200, {'Content-Type':'font/woff2','Content-Length':data.length,'Cache-Control':'public, max-age=86400'});
+  res.end(data);
+}
 async function body(req) {
   if (req.method !== 'POST') fail(405, 'POST required');
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') fail(415, 'JSON required');
@@ -271,9 +282,11 @@ const pluginHandler = handler(async (req, res) => {
     res.setHeader('Vary','Origin');
   }
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Private-Network':'true','Access-Control-Max-Age':'300'});
+    res.writeHead(204, {'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Private-Network':'true','Access-Control-Max-Age':'300'});
     return res.end();
   }
+  const font = req.method === 'GET' && /^\/fonts\/(pd-body-roman|pd-eyebrow-site)\.woff2$/.exec(req.url);
+  if (font) return sendFont(res, font[1]);
   const data = await body(req);
   if (req.url === '/request-pair') {
     if (typeof data.nonce!=='string' || !/^[0-9a-f]{64}$/.test(data.nonce) || !['figma','slides','figjam'].includes(data.editor)) fail(400,'Invalid pairing request');

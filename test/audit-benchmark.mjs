@@ -1,10 +1,10 @@
 // Opt-in native benchmark. Supply an editable scratch Design connection ID.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {agent} from '../bridge/shared.mjs';
+import {agent, atLeast} from '../bridge/shared.mjs';
 const file=process.argv[2];
 const target=(await agent('/files',{verify:true})).files.find(f=>f.id===file && f.editor==='figma' && f.verified);
-assert.ok(target && target.version==='4.0.0','Supply a verified v4 scratch Design connection ID');
+assert.ok(target && atLeast(target.version,'4.0.0'),'Supply a verified v4 or later scratch Design connection ID');
 async function run(...commands) {
   const r=await agent('/run',{file,commands,actor:'Audit benchmark'});
   assert.ok(r.ok,r.error);

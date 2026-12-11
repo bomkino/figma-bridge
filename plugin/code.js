@@ -1307,7 +1307,7 @@ figma.ui.onmessage = async msg => {
   }
   if (msg.type === 'paired') await figma.clientStorage.setAsync('paired-device',msg.key);
   if (msg.type === 'status') figma.ui.postMessage({type:'meta', meta:live()});
-  if (msg.type === 'size' && Number.isFinite(msg.height)) figma.ui.resize(356,Math.max(200,Math.min(600,Math.ceil(msg.height))));
+  if (msg.type === 'size' && Number.isFinite(msg.height)) figma.ui.resize(356,Math.max(200,Math.min(720,Math.ceil(msg.height))));
   if (msg.type === 'run') {
     const run = async () => {
       let result;
