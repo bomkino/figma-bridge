@@ -56,8 +56,8 @@ function complete(r,state,status,value) {
   writeRecord(r);archiveJob(r);
 }
 function trackSession(f) {
-  const {id,secret,name,editor,page,fileKey,paused,seen,protocol,version}=f;
-  save('sessions',id,{id,secret,name,editor,page,fileKey,paused,seen,protocol,version});
+  const {id,secret,name,editor,page,fileKey,paused,pauseRevision,seen,protocol,version}=f;
+  save('sessions',id,{id,secret,name,editor,page,fileKey,paused,pauseRevision,seen,protocol,version});
   f.checkpoint=Date.now();
 }
 const historyWindow=7*24*60*60*1000, historyLimit=1000;
@@ -135,7 +135,7 @@ function addWaiter(file,job,res) {
   });
 }
 function info(file) {
-  return {id:file.id,short:file.id.slice(0,8),name:file.name,editor:file.editor,page:file.page,protocol:file.protocol||1,version:file.version || null,fileKey:file.fileKey||null,paused:!!file.paused,
+  return {id:file.id,short:file.id.slice(0,8),name:file.name,editor:file.editor,page:file.page,protocol:file.protocol||1,version:file.version || null,fileKey:file.fileKey||null,paused:!!file.paused,pauseRevision:file.pauseRevision || 0,
     lastSeen:file.seen,busy:!!file.job,queued:file.queue.length,current:file.job?jobInfo(file.job.r):null,lastCheck:file.lastCheck||null,
     selection:file.selection || null};
 }
@@ -200,9 +200,15 @@ function verifyFile(file) {
   }).finally(()=>{file.checking=null;});
   return file.checking;
 }
+function setPause(file,paused) {
+  if (file.paused!==paused) file.pauseRevision=(file.pauseRevision || 0)+1;
+  file.paused=paused;
+  trackSession(file);
+  wake(file,{paused});
+}
 function wake(file,value) {
   if (!file.poll) return;
-  const poll=file.poll;file.poll=null;clearTimeout(poll.timer);send(poll.res,200,value);
+  const poll=file.poll;file.poll=null;clearTimeout(poll.timer);send(poll.res,200,{...value,paused:file.paused,pauseRevision:file.pauseRevision || 0});
 }
 function dispatch(file) {
   if (file.paused || file.job || !file.poll || !file.queue.length) return;
@@ -355,7 +361,7 @@ const pluginHandler = handler(async (req, res) => {
   if (req.url==='/state') {
     const selection=readSelection(data.selection);if (selection) file.selection=selection;
     if (typeof data.page === 'string') file.page = data.page.slice(0,200);
-    if (typeof data.paused==='boolean') {file.paused=data.paused;trackSession(file);wake(file,{paused:file.paused});}
+    if (typeof data.paused==='boolean') setPause(file,data.paused);
     return send(res,200,info(file));
   }
   if (req.url==='/media') {
@@ -374,11 +380,16 @@ const pluginHandler = handler(async (req, res) => {
     const selection=readSelection(data.selection);if (selection) file.selection=selection;
     if (typeof data.name === 'string' && data.name!==file.name) {file.name=data.name.slice(0,200);trackSession(file);}
     wake(file,{paused:file.paused});
+    // State can change during the 350 ms gap between polls. An old cursor
+    // gets an immediate reply even if the next long poll would sit idle.
+    const pauseRevision=file.pauseRevision || 0;
+    if (Number.isSafeInteger(data.pauseRevision) && data.pauseRevision!==pauseRevision)
+      return send(res,200,{paused:file.paused,pauseRevision});
     // Share Chromium's small HTTP/1 socket pool. Leave room for new connections,
     // ACKs and uploads, even with 32 idle panels on the same origin.
     const held=Array.from(files.values()).filter(f=>f.poll).length;
     if (held>=4 && !file.job && !file.queue.length && atLeast(file.version,'7.0.0'))
-      return send(res,200,{paused:file.paused,retryMs:350});
+      return send(res,200,{paused:file.paused,pauseRevision,retryMs:350});
     const poll = {res, timer:setTimeout(() => wake(file,{paused:file.paused}), files.size>4 && !file.job?450:10000)};
     file.poll = poll;
     res.once('close', () => {
@@ -491,7 +502,7 @@ const control = http.createServer(handler(async (req,res) => {
   if (req.url==='/pause') {
     const f=resolveFile(data.file);if (!f) fail(404,'Unknown file');
     if (typeof data.paused!=='boolean') fail(400,'Supply paused');
-    f.paused=data.paused;trackSession(f);wake(f,{paused:f.paused});return send(res,200,info(f));
+    setPause(f,data.paused);return send(res,200,info(f));
   }
   if (req.url !== '/run') fail(404,'Unknown agent route');
   if (!Array.isArray(data.commands) || !data.commands.length || data.commands.length>100) fail(400,'Send 1–100 commands per request');

@@ -160,10 +160,14 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
       const create=(f,i)=>control('/run',{file:f.id,commands:[{op:'create',type:f.editor==='slides'?'SLIDE':'FRAME',props:{name:'Concurrent '+i}},{op:'context'}]});
       const responses=await Promise.all(connected.files.map(create));
       responses.forEach((r,i)=>{assert.ok(r.data.ok,r.data.error);assert.equal(r.data.results[1].file.name,connected.files[i].name);});
-      await control('/pause',{file:connected.files[0].id,paused:true});
-      const others=await Promise.all(connected.files.slice(1).map(f=>control('/run',{file:f.id,commands:[{op:'context'}]})));
+      const pausedIndex=connected.files.findIndex(f=>f.name==='Fixture 0');
+      const target=connected.files[pausedIndex],button=fixtures[0].element('pause-file');
+      await control('/pause',{file:target.id,paused:true});
+      await until(()=>button.textContent==='Resume edits');
+      const others=await Promise.all(connected.files.filter(f=>f.id!==target.id).map(f=>control('/run',{file:f.id,commands:[{op:'context'}]})));
       assert.ok(others.every(r=>r.data.ok));
-      await control('/pause',{file:connected.files[0].id,paused:false});
+      await control('/pause',{file:target.id,paused:false});
+      await until(()=>button.textContent==='Pause edits');
     } finally {await Promise.all(extra.map(f=>f.stop()));}
     assert.equal((await control('/run',{file:'missing',commands:[{op:'context'}]})).status,404);
   });
@@ -546,6 +550,16 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
       assert.equal(path.dirname(proof.path),path.join(shortState,'proofs'));
       assert.equal(fs.statSync(proof.path).mode&0o777,0o600);
     }
+  });
+  await t.test('a pause and resume between polls immediately reconcile a stale panel cursor',async()=>{
+    const s=await (await api('/connect',{name:'Between polls',editor:'figma',protocol:4,version:'7.0.0'},key)).json();
+    try {
+      await control('/pause',{file:s.id,paused:true});
+      await control('/pause',{file:s.id,paused:false});
+      const packet=await (await api('/poll',{...s,pauseRevision:0},key)).json();
+      assert.equal(packet.pauseRevision,2);assert.equal(packet.paused,false);
+      assert.equal(packet.retryMs,undefined);
+    } finally {await api('/disconnect',s,key);}
   });
   await t.test('unacknowledged offers are retried and a late offer cannot start the same edit twice',async()=>{
     const s=await (await api('/connect',{name:'Offer fixture',editor:'figma',protocol:3},key)).json();

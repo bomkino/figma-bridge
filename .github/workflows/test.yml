@@ -28,7 +28,7 @@ jobs:
       github.repository == 'bomkino/figma-bridge' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
-      github.event.head_commit.message == 'Release v7.0.0: batch media, slide proofs and the mini panel'
+      github.event.head_commit.message == 'Release v7.0.0: synchronize pause changes across busy panels'
     runs-on: ubuntu-latest
     permissions:
       contents: write

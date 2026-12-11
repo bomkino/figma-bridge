@@ -617,7 +617,13 @@ function start() {
   el('pair').hidden=true;el('approval').hidden=true;el('controls').hidden=false;el('toggle').hidden=false;el('metrics').hidden=false;el('toggle').textContent='Disconnect';message();
   if (!loopActive) loop();
 }
-let filePaused=false, working=null;
+let filePaused=false, pauseRevision=0, working=null;
+function acceptPause(active,state) {
+  if (active!==session || typeof state.paused!=='boolean') return;
+  const revision=state.pauseRevision || 0;
+  if (revision<pauseRevision) return;
+  pauseRevision=revision;filePaused=state.paused;
+}
 function paintActivity() {
   const active=!!session && enabled;
   el('operations').hidden=!active;el('job-drawer').hidden=!active;
@@ -635,7 +641,7 @@ el('pause-file').onclick=async ()=>{
   el('pause-file').disabled=true;
   try {
     const state=await api('/state',{...active,paused:!filePaused});
-    if (active===session) {filePaused=state.paused;status('Connected',true);paintActivity();}
+    if (active===session) {acceptPause(active,state);status('Connected',true);paintActivity();}
   } catch(error) {message(error.message);}
   finally {el('pause-file').disabled=false;}
 };
@@ -719,7 +725,7 @@ async function runPacket(active,job) {
   async function heartbeat() {
     if (working!==job || session!==active) return;
     paintActivity();
-    try {const state=await api('/state',active);if (working===job) filePaused=state.paused;} catch {}
+    try {const state=await api('/state',active);if (working===job) acceptPause(active,state);} catch {}
     if (working===job && session===active) heartbeatTimer=setTimeout(heartbeat,3000);
   }
   heartbeatTimer=setTimeout(heartbeat,3000);
@@ -786,20 +792,21 @@ async function loop() {
           status('Connecting');
           const connected=await api('/connect',{...meta,protocol:4});
           if (!enabled || version!==generation) {await api('/disconnect',connected); break;}
-          session=connected;filePaused=false;paintActivity();
+          session=connected;filePaused=false;pauseRevision=0;paintActivity();
           clearCheck();
           status('Connected',true);message();
           void verify(connected);
         }
         if (Date.now()-lastMeta>=10000) {post({type:'status'});lastMeta=Date.now();}
         const active=session;
-        const packet=await api('/poll',{...active,...meta},15000);
-        if (typeof packet.paused==='boolean') filePaused=packet.paused;
-        if (packet.retryMs) await pause(packet.retryMs);
+        const packet=await api('/poll',{...active,...meta,pauseRevision},15000);
+        if (!enabled || session!==active) continue;
+        acceptPause(active,packet);
         if (packet.job) await runPacket(active,packet.job);
         else if (failure) {status('Connected',true);message();}
         if (enabled && session===active) {status('Connected',true);paintActivity();}
         backoff=300;failure=0;
+        if (packet.retryMs) await pause(packet.retryMs);
       } catch(error) {
         if (!enabled || version!==generation) break;
         if (error.status===401) {key=null;session=null;post({type:'paired',key:null});pairForm();break;}
