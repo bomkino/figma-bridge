@@ -7,6 +7,7 @@ export const instructions = [
   'Look before and after visual work with pitchdog_view. It returns the selection, or the IDs you pass, as images.',
   'Read with pitchdog_find (search with counts) and pitchdog_inspect (handoff with styles and tokens, design audits, catalogs of tokens, styles and fonts). Write with pitchdog_edit.',
   'For a change across many layers, use plan, review with inspectPlan, then apply. It writes nothing until applied and keeps a per-layer revert. Supported bulk changes: opacity, visible, name, fillColor, strokeColor, cornerRadius, fontSize, fillToken (bind to a color variable) and replaceText (keeps bold and italic runs).',
+  'For video, GIFs and motion, use pitchdog_media: one call uploads a local file and places it into a frame, shape or slide (or a new frame sized to the clip), framed, looping and muted, and returns a view. Pass into with a layer that already holds media to swap it, or omit path to change fit, focus, filters or playback. Do not build video fills by hand.',
   'Use `$selection` as an id or root for what the designer selected. Add `expect` to an update based on an earlier read. Each batch is one Figma undo step.',
   'pitchdog_guide with a topic returns exact command shapes. Ask the designer before applying a bulk edit you planned yourself.'
 ].join(' ');

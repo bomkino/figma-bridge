@@ -1,5 +1,6 @@
 import './v4.mjs';
 import './v5.mjs';
+import './v6.mjs';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -180,7 +181,7 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     for (const version of ['2025-11-25','2025-03-26']) {
       const p=stdioPeer(env);peers.push(p);
       const init=await p.call('initialize',{protocolVersion:version});assert.equal(init.protocolVersion,version);
-      const list=await p.call('tools/list');assert.deepEqual(list.tools.map(t=>t.name).sort(),['pitchdog_edit','pitchdog_files','pitchdog_find','pitchdog_guide','pitchdog_inspect','pitchdog_jobs','pitchdog_view']);
+      const list=await p.call('tools/list');assert.deepEqual(list.tools.map(t=>t.name).sort(),['pitchdog_edit','pitchdog_files','pitchdog_find','pitchdog_guide','pitchdog_inspect','pitchdog_jobs','pitchdog_media','pitchdog_view']);
       const content=await p.call('tools/call',{name:'pitchdog_files',arguments:{verify:true}});
       const checked=JSON.parse(content.content[0].text).files;assert.equal(checked.length,4);assert.ok(checked.every(f=>f.verified));
     }
