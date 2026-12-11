@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import {join} from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {stateDir} from './shared.mjs';
 
 export const retention = 15 * 60 * 1000;
-const directories = Object.fromEntries(['sessions','receipts','assets','history'].map(name=>{
+const directories = Object.fromEntries(['sessions','receipts','assets','history','media'].map(name=>{
   const dir=join(stateDir,name);
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   return [name,dir];
@@ -77,6 +77,70 @@ export function jobAssets(commands) {
     size+=assetSize(id);
   }
   if (ids.size>32 || size>12*1024*1024) throw Error('Choose up to 32 assets totaling at most 12 MiB');
+  return [...ids];
+}
+
+// Motion media is too large for base64 JSON. It streams in once, is stored by SHA-256 and streams out raw.
+export const mediaLimit=100*1024*1024;
+const mediaBudget=1024*1024*1024, mediaAge=24*60*60*1000;
+const mediaIndex=new Map();
+let mediaBytes=0;
+for (const sha of fs.readdirSync(directories.media)) {
+  if (!/^[a-f0-9]{64}$/.test(sha)) {remove('media',sha);continue;}
+  const stat=fs.statSync(join(directories.media,sha));
+  mediaIndex.set(sha,{size:stat.size,time:stat.mtimeMs});mediaBytes+=stat.size;
+}
+export function hasMedia(sha) {const item=mediaIndex.get(sha);if (item) item.time=Date.now();return !!item;}
+export function mediaInfo(sha) {return mediaIndex.get(sha);}
+export function mediaPath(sha) {
+  if (!mediaIndex.has(sha)) throw Error('Media unavailable. Upload the file again.');
+  mediaIndex.get(sha).time=Date.now();
+  return join(directories.media,sha);
+}
+function pruneMedia(incoming,pinned) {
+  const now=Date.now();
+  for (const [id,item] of [...mediaIndex].sort((a,b)=>a[1].time-b[1].time)) {
+    if (pinned.has(id)) continue;
+    if (now-item.time<mediaAge && mediaBytes+incoming<=mediaBudget) break;
+    remove('media',id);mediaIndex.delete(id);mediaBytes-=item.size;
+  }
+}
+// Resolves to {sha,size,present}. With an expected SHA already stored, the body is drained unread.
+export function putMedia(stream,expected,pinned=new Set()) {
+  if (expected!==undefined && !/^[a-f0-9]{64}$/.test(expected)) return Promise.reject(Error('Expected a SHA-256 media ID'));
+  if (expected && hasMedia(expected)) {stream.resume();return Promise.resolve({sha:expected,size:mediaIndex.get(expected).size,present:true});}
+  const declared=Number(stream.headers?.['content-length']);
+  if (declared>mediaLimit) {stream.resume();return Promise.reject(Error('Media exceeds 100 MiB, the Figma limit. Export a smaller file.'));}
+  pruneMedia(declared || 0,pinned);
+  const tmp=join(directories.media,randomUUID()+'.tmp'), out=fs.createWriteStream(tmp,{mode:0o600}), hash=createHash('sha256');
+  let size=0;
+  return new Promise((resolve,reject)=>{
+    const fail=error=>{stream.unpipe?.(out);out.destroy();fs.rmSync(tmp,{force:true});stream.resume();reject(error);};
+    stream.on('data',chunk=>{
+      size+=chunk.length;hash.update(chunk);
+      if (size>mediaLimit) fail(Error('Media exceeds 100 MiB, the Figma limit. Export a smaller file.'));
+    });
+    stream.on('error',fail);out.on('error',fail);
+    out.on('finish',()=>{
+      if (size>mediaLimit) return;
+      const sha=hash.digest('hex');
+      if (!size) {fs.rmSync(tmp,{force:true});return reject(Error(expected?'Media not uploaded yet':'Expected media bytes'));}
+      if (expected && sha!==expected) {fs.rmSync(tmp,{force:true});return reject(Error('Media content does not match its ID'));}
+      if (mediaIndex.has(sha)) {fs.rmSync(tmp,{force:true});mediaIndex.get(sha).time=Date.now();return resolve({sha,size,present:true});}
+      fs.renameSync(tmp,join(directories.media,sha));
+      mediaIndex.set(sha,{size,time:Date.now()});mediaBytes+=size;
+      resolve({sha,size,present:true});
+    });
+    stream.pipe(out);
+  });
+}
+export function jobMedia(commands) {
+  const ids=new Set();
+  for (const c of commands) if (c?.op==='media' && c.media!==undefined) {
+    if (typeof c.media!=='string' || !mediaIndex.has(c.media)) throw Error('Media unavailable. Upload it with pitchdog_media or pitchdog media.');
+    ids.add(c.media);
+  }
+  if (ids.size>6) throw Error('Place up to 6 media files per job');
   return [...ids];
 }
 

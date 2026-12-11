@@ -214,6 +214,12 @@ label {display:block}
 /* Drawers */
 .list {overflow:hidden}
 .list > :not([hidden]) ~ :not([hidden]) {border-top:1px solid var(--hairline)}
+#media-pick {display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:var(--pd-ui-row-min);padding:0 16px;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--ink);text-align:left}
+#media-pick:active:not(:disabled) {transform:none;background:var(--button-hover)}
+#media-where {color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+body.dropping::after {content:'Drop to place';position:fixed;inset:6px;display:grid;place-items:center;border-radius:14px;background:color-mix(in srgb,var(--card) 88%,transparent);box-shadow:inset 0 0 0 2px var(--focus);color:var(--ink);font:inherit;pointer-events:none;animation:drop-in .18s var(--ease-out)}
+@keyframes drop-in {from {opacity:0;transform:scale(.98)}}
+@media (prefers-reduced-motion:reduce) {body.dropping::after {animation:none}}
 #toggle {display:flex;justify-content:flex-start;width:100%;min-height:var(--pd-ui-row-min);padding:0 16px;border-width:1px 0 0;border-radius:0;background:transparent;box-shadow:none;color:var(--muted)}
 #toggle:active:not(:disabled) {transform:none;background:var(--button-hover)}
 .is-disconnected #toggle {color:var(--good)}
@@ -308,6 +314,8 @@ details[open] > .drawer {animation:reveal .24s var(--ease-out)}
 <p id="message" aria-live="polite" data-pd-ui="caption" hidden></p>
 <div id="target-manual" hidden><label for="target-text" data-pd-ui="label">Select and copy this target</label><textarea id="target-text" data-pd-ui="code" readonly></textarea></div>
 <div class="card list">
+  <button id="media-pick" data-pd-ui="action"><span data-pd-ui="label">Place video or GIF</span><span id="media-where" data-pd-ui="caption">New frame</span></button>
+  <input type="file" id="media-file" accept="video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm,image/gif,image/png,image/jpeg" hidden>
   <details id="job-drawer" hidden><summary data-pd-ui="label">Job history</summary><div class="drawer"><input id="job-filter" data-pd-ui="input" aria-label="Filter job history" placeholder="Filter by task, agent or outcome"><div id="job-list" aria-live="polite" data-pd-ui="caption"></div><div class="pager"><button id="jobs-prev" data-pd-ui="action">Previous</button><button id="jobs-next" data-pd-ui="action">Next</button></div></div></details>
   <details id="review" hidden><summary data-pd-ui="label">Review bulk edits</summary>
     <div class="drawer" id="review-body"><select id="review-choice" data-pd-ui="input" aria-label="Bulk edit to review" hidden></select>
@@ -402,7 +410,7 @@ function showMeta(value) {
   el('file').title=value.name;
   el('page').textContent=value.page;
   el('editor').textContent=({slides:'Figma Slides',figjam:'FigJam',figma:'Figma Design'})[value.editor] || value.editor;
-  el('selection').textContent=selectionText(value.selection);
+  el('selection').textContent=selectionText(value.selection);mediaWhere();
   el('selection-line').className=value.selection && value.selection.count?'has':'';
   el('selection').title=value.selection && value.selection.count ? value.selection.layers.map(n=>n.name+' · '+n.type.toLowerCase()).join('\n') : '';
   // Agents read the selection from the helper. Send changes now rather than at the next poll.
@@ -422,6 +430,15 @@ async function api(path, data, timeout=6000) {
     const value=await res.json();
     if (!res.ok) throw Object.assign(new Error(value.error||'Bridge error'),{status:res.status});
     return value;
+  } finally {clearTimeout(timer);}
+}
+// Video streams as raw bytes, never base64 JSON.
+async function fetchMedia(active,jobId,sha) {
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),180000);
+  try {
+    const res=await fetch(endpoint+'/media',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({...active,jobId,sha}),signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error'});
+    if (!res.ok) throw Error((await res.json().catch(()=>({}))).error || 'Media fetch failed');
+    return new Uint8Array(await res.arrayBuffer());
   } finally {clearTimeout(timer);}
 }
 function canvas(commands,extra={}) {
@@ -578,7 +595,13 @@ async function runPacket(active,job) {
           incoming[sha]=(await api('/asset',{...active,jobId:job.id,sha})).base64;
         }));
       }
-      result=await canvas(job.commands,{required:assets,incoming,actor:job.actor});
+      const media={}, wanted=job.media || [];
+      if (wanted.length) {
+        const status=await canvas([], {probe:[],probeMedia:wanted});
+        if (!status.ok) throw Error(status.error);
+        for (const sha of status.missingMedia || []) media[sha]=await fetchMedia(active,job.id,sha);
+      }
+      result=await canvas(job.commands,{required:assets,incoming,media,actor:job.actor});
     } catch(error) {result={ok:false,error:String(error.message || error)};}
     const reply={...active,jobId:job.id,result};
     let wire=JSON.stringify(reply);
@@ -857,6 +880,57 @@ el('revert').onclick=async ()=>{
     else message();
   } finally {if (lastEdit===target) el('revert').disabled=false;}
 };
+// The designer's own picker. Bytes go straight to the canvas, so it works without the helper too.
+const mediaTypes=/^(video\/(mp4|quicktime|webm)|image\/(gif|png|jpeg))$/, mediaNames=/\.(mp4|m4v|mov|webm|gif|png|jpe?g)$/i;
+function mediaWhere() {
+  const count=meta.selection && meta.selection.count || 0, first=count===1 && meta.selection.layers[0];
+  el('media-where').textContent=first?'Into '+first.name:meta.editor==='slides'?'Onto this slide':'New frame';
+}
+function measure(file) {
+  return new Promise(resolve=>{
+    const url=URL.createObjectURL(file), done=info=>{clearTimeout(timer);URL.revokeObjectURL(url);resolve(info);};
+    const timer=setTimeout(()=>done({}),5000);
+    if (file.type.startsWith('image/')) {
+      const img=new Image();img.onload=()=>done({width:img.naturalWidth,height:img.naturalHeight});img.onerror=()=>done({});img.src=url;
+    } else {
+      const video=document.createElement('video');video.preload='metadata';video.muted=true;
+      video.onloadedmetadata=()=>done({width:video.videoWidth || undefined,height:video.videoHeight || undefined,duration:Number.isFinite(video.duration)?Math.round(video.duration*1000)/1000:undefined});
+      video.onerror=()=>done({});video.src=url;
+    }
+  });
+}
+async function placeFile(file) {
+  if (!file) return;
+  if (!mediaTypes.test(file.type) && !mediaNames.test(file.name)) return message('Choose an MP4, MOV, WebM, GIF, PNG or JPEG.');
+  if (file.size>100*1024*1024) return message('This file is over 100 MB, the Figma limit. Export a smaller version.');
+  const name=file.name.replace(/\.[^.]+$/,'').slice(0,120);
+  el('media-pick').disabled=true;message('Placing '+name+'…');
+  try {
+    const [bytes,info]=await Promise.all([file.arrayBuffer().then(b=>new Uint8Array(b)),measure(file)]);
+    const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+    const into=meta.selection && meta.selection.count===1?'$selection':undefined;
+    const result=await canvas([{op:'media',media:id,into,reveal:true,source:{...info,name}}],{media:{[id]:bytes},actor:'Designer'});
+    if (!result.ok) return message(result.error);
+    const placed=result.results[0], verb={frame:'Placed',layer:'Placed',fill:'Filled',swap:'Swapped'}[placed.placed] || 'Placed';
+    const play=placed.playback && placed.playback.applied===false?' Set looping in Prototype → Video.':'';
+    message(verb+' '+name+(placed.parent && placed.placed!=='frame'?' in '+placed.parent.name:'')+'.'+play);
+  } catch (error) {message(String(error.message || error));}
+  finally {el('media-pick').disabled=false;el('media-file').value='';}
+}
+el('media-pick').onclick=()=>el('media-file').click();
+el('media-file').onchange=()=>placeFile(el('media-file').files[0]);
+let dragDepth=0;
+const hasFiles=event=>Array.from(event.dataTransfer && event.dataTransfer.types || []).includes('Files');
+if (typeof document.addEventListener==='function') {
+document.addEventListener('dragenter',event=>{if (!hasFiles(event)) return;event.preventDefault();dragDepth++;document.body.classList.add('dropping');});
+document.addEventListener('dragover',event=>{if (hasFiles(event)) {event.preventDefault();event.dataTransfer.dropEffect='copy';}});
+document.addEventListener('dragleave',()=>{if (--dragDepth<=0) {dragDepth=0;document.body.classList.remove('dropping');}});
+document.addEventListener('drop',event=>{
+  if (!hasFiles(event)) return;
+  event.preventDefault();dragDepth=0;document.body.classList.remove('dropping');
+  placeFile(event.dataTransfer.files[0]);
+});
+}
 let pick=null,pickTimer;
 el('pick-ok').onclick=()=>{if (pick) post({type:'answerSelection',id:pick.id,accept:true});};
 el('pick-cancel').onclick=()=>{if (pick) post({type:'answerSelection',id:pick.id,accept:false});};

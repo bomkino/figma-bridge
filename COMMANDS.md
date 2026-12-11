@@ -281,6 +281,52 @@ pitchdog export . NODE_ID preview.png
 
 Codex and Claude use the same scripts and images through `pitchdog_edit`. Run `pitchdog asset PATH` to register a file and get its SHA-256. Send `{"op":"script","source":"SCRIPT_SHA","attachments":{"logo":"IMAGE_SHA"},"args":{}}`, or `{"op":"imageFill","id":"NODE_ID","asset":"IMAGE_SHA"}`. The helper caches up to 64 MiB. One attachment can be up to 6 MiB; a script up to 512 KiB, with up to 32 assets totaling 12 MiB per batch. A running panel caches up to 24 MiB of decoded assets. When an asset is evicted, registering its source file again restores the same ID.
 
+## Motion media
+
+One call places a video or GIF, framed and playing. Agents use `pitchdog_media`. Do not build `VIDEO` fills by hand.
+
+```json
+{"path":"/Users/em/Reels/teaser.mp4","into":"selection"}
+```
+
+The helper reads the file's size and duration itself, uploads it once (up to 100 MB, the Figma limit), and places it.
+
+| Target (`into`) | What happens |
+|---|---|
+| Nothing | A new frame at the clip's aspect ratio, centered in view. Width is the clip's, up to 1920, or `width`. In Slides, the media fills the open slide. |
+| A frame, component, section, group or slide | A media layer at the back that fills it and stretches with it. The layer keeps the frame's corner radius and works inside auto layout. Placing again swaps that layer and does not stack another. |
+| A layer that already holds video or an image | Swapped in place, with its fit, crop, filters and playback kept. |
+| A rectangle, ellipse or other shape | The media becomes its fill. |
+| Text | Refused, with what to pass instead. |
+
+New video **autoplays, loops and is muted** unless you pass `autoplay`, `loop` or `muted`. Browsers block autoplay with sound. Other options:
+
+- `fit`: `cover` (default), `contain`, `crop` or `tile`.
+- `focus`: with `cover`, the part to keep in frame: `top`, `bottom`, `left`, `right`, a corner such as `top-left`, or `{"x":0.5,"y":0.2}`.
+- `crop`: `{"x","y","width","height"}` as fractions of the media.
+- `matchAspect`: set the frame's height to the clip's aspect ratio.
+- `onClick`: `play-pause`, `play`, `pause`, `mute` or `none`. This adds a prototype click.
+- `rotation` (0, 90, 180 or 270), `opacity`, `tileScale`, and `filters` (`exposure`, `contrast`, `saturation`, `temperature`, `tint`, `highlights`, `shadows`, each -1 to 1).
+- `mode`: `swap`, `layer`, `fill` or `frame` to override the choice above. `front` puts a new layer in front of the frame's content.
+- `name`, `x`, `y`, `width`.
+
+To adjust media already on the canvas, leave out `path`: `{"into":"FRAME_ID","fit":"contain","loop":false}`. To choose a file first, pass a folder: `{"list":"/Users/em/Reels"}` returns each file's kind, width, height, duration and size.
+
+The result names the layer, how it was placed, its bounds and its playback state, and includes an image of the result. Autoplay, loop and mute have no documented plugin API. The bridge sets them where Figma allows and reports `playback.applied`. When that is `false`, set them in the Prototype panel under Video.
+
+Placing video needs a paid Figma plan: Professional, Organization or Education. On Starter, Figma refuses the upload and the bridge says so.
+
+```sh
+pitchdog media . ./teaser.mp4 --into selection --focus top
+pitchdog media . ./loop.gif --fit contain --aspect
+pitchdog media . --into FRAME_ID --no-loop --sound --click play-pause
+pitchdog media list ~/Reels
+```
+
+The raw command is `{"op":"media","media":"SHA256","source":{"width":1920,"height":1080},"into":"ID"}` in `pitchdog_edit`. The `media` field is a file uploaded with `pitchdog_media` or `pitchdog media`.
+
+In the panel, **Place video or GIF** opens a file picker. You can also drop a file anywhere on the panel. It goes into the selected layer, onto the open slide, or into a new frame.
+
 ## Clipboard and VPNs
 
 Agents reach the helper over a private Unix socket. Figma connects to `http://localhost:47831`. A VPN that permits loopback traffic can stay on. `pitchdog check` verifies each connected canvas from outside Figma.

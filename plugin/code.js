@@ -20,7 +20,7 @@ const writable = new Set((
 const readable = new Set(Array.from(writable).concat(['id','type','width','height','absoluteBoundingBox','absoluteTransform','componentProperties','textStyleId','fillStyleId','strokeStyleId','effectStyleId']));
 function assert(condition, message) { if (!condition) throw Error(message); }
 function summary(n) { return {id:n.id, type:n.type, name:n.name}; }
-const version='5.0.0';
+const version='6.0.0';
 function meta() { let fileKey=null;try {fileKey=figma.fileKey || null;} catch {}
   return {name:figma.root.name, editor:figma.editorType, page:figma.currentPage.name,version,fileKey}; }
 // The helper learns the live selection, so an agent knows what the designer means by "this".
@@ -1106,6 +1106,228 @@ function stageAssets(incoming,required) {
     if (!pinned.has(id)) {assetCache.delete(id);assetBytes-=item.bytes.length;}
   }
 }
+// Motion media. One command places a video or GIF, swaps one that is already there, or adjusts it.
+// The helper streams raw bytes once per file; after that only the Figma hash is kept.
+const mediaHashes=new Map();
+const fits={cover:'FILL',fill:'FILL',contain:'FIT',fit:'FIT',crop:'CROP',tile:'TILE',FILL:'FILL',FIT:'FIT',CROP:'CROP',TILE:'TILE'};
+const focusPoints={center:[.5,.5],top:[.5,0],bottom:[.5,1],left:[0,.5],right:[1,.5],'top-left':[0,0],'top-right':[1,0],'bottom-left':[0,1],'bottom-right':[1,1]};
+const mediaContainers=new Set(['FRAME','COMPONENT','COMPONENT_SET','SECTION','SLIDE','GROUP']);
+const filterNames=['exposure','contrast','saturation','temperature','tint','highlights','shadows'];
+function mediaPaint(node) {
+  if (!('fills' in node) || node.fills===figma.mixed) return -1;
+  return node.fills.findIndex(p=>p.type==='VIDEO' || p.type==='IMAGE');
+}
+function sniffKind(bytes) {
+  const b=bytes;
+  if (b[0]===0x47 && b[1]===0x49 && b[2]===0x46) return 'image';
+  if (b[0]===0x89 && b[1]===0x50 && b[2]===0x4e) return 'image';
+  if (b[0]===0xff && b[1]===0xd8) return 'image';
+  return 'video';
+}
+async function mediaSource(c,refs) {
+  let known=mediaHashes.get(c.media);
+  if (known) return known;
+  const bytes=refs.media && refs.media[c.media];
+  assert(bytes && bytes.length,'Media bytes were not staged. Retry the command.');
+  const kind=sniffKind(bytes);
+  if (kind==='image') known={kind,hash:figma.createImage(bytes).hash};
+  else {
+    assert(typeof figma.createVideoAsync==='function','This Figma version cannot place video from plugins. Update Figma.');
+    try {known={kind,hash:(await figma.createVideoAsync(bytes)).hash};}
+    catch (error) {
+      throw Error('Figma refused the video: '+String(error.message || error)+'. Placing video needs a paid Figma plan (Professional, Organization or Education) and an MP4, MOV or WebM file under 100 MB.');
+    }
+  }
+  mediaHashes.set(c.media,known);
+  if (mediaHashes.size>256) mediaHashes.delete(mediaHashes.keys().next().value);
+  return known;
+}
+function cropFor(node,source,focus,rotation) {
+  let mw=source && source.width, mh=source && source.height;
+  if (!mw || !mh || !node.width || !node.height) return null;
+  if (rotation===90 || rotation===270) [mw,mh]=[mh,mw];
+  const point=Array.isArray(focus)?focus:object(focus)?[focus.x,focus.y]:focusPoints[focus];
+  assert(point && point.every(v=>Number.isFinite(v) && v>=0 && v<=1),'focus is center, top, bottom, left, right, a corner like top-left, or {x,y} from 0 to 1');
+  const a=node.width/node.height, m=mw/mh;
+  let w=1,h=1;
+  if (m>a) w=a/m; else h=m/a;
+  return [[w,0,(1-w)*point[0]],[0,h,(1-h)*point[1]]];
+}
+function buildPaint(c,old,known,node,source) {
+  const paint=old && old.type===(known?known.kind==='video'?'VIDEO':'IMAGE':old.type) ? JSON.parse(JSON.stringify(old)) : {};
+  if (known) {
+    paint.type=known.kind==='video'?'VIDEO':'IMAGE';
+    delete paint.videoHash;delete paint.imageHash;
+    paint[known.kind==='video'?'videoHash':'imageHash']=known.hash;
+  }
+  const transformKey=paint.type==='VIDEO'?'videoTransform':'imageTransform';
+  if (c.fit!==undefined) {
+    assert(fits[c.fit],'fit is cover, contain, crop or tile');
+    paint.scaleMode=fits[c.fit];
+  }
+  if (!paint.scaleMode) paint.scaleMode='FILL';
+  if (c.rotation!==undefined) {
+    assert([0,90,180,270].includes(c.rotation),'rotation is 0, 90, 180 or 270');
+    paint.rotation=c.rotation;
+  }
+  if (c.crop!==undefined) {
+    assert(object(c.crop) && ['x','y','width','height'].every(k=>Number.isFinite(c.crop[k])) && c.crop.width>0 && c.crop.height>0,'crop is {x,y,width,height} as fractions of the media, from 0 to 1');
+    paint.scaleMode='CROP';paint[transformKey]=[[c.crop.width,0,c.crop.x],[0,c.crop.height,c.crop.y]];
+  } else if (c.focus!==undefined && c.focus!=='center' && paint.scaleMode==='FILL') {
+    const t=cropFor(node,source,c.focus,paint.rotation || 0);
+    if (t) {paint.scaleMode='CROP';paint[transformKey]=t;}
+  }
+  if (paint.scaleMode!=='CROP') delete paint[transformKey];
+  if (c.tileScale!==undefined) {
+    assert(Number.isFinite(c.tileScale) && c.tileScale>0 && c.tileScale<=10,'tileScale is above 0 and at most 10');
+    paint.scaleMode='TILE';paint.scalingFactor=c.tileScale;
+  }
+  if (paint.scaleMode!=='TILE') delete paint.scalingFactor;
+  if (c.opacity!==undefined) {
+    assert(Number.isFinite(c.opacity) && c.opacity>=0 && c.opacity<=1,'opacity is 0 to 1');
+    paint.opacity=c.opacity;
+  }
+  if (c.filters!==undefined) {
+    assert(object(c.filters),'filters is an object like {"exposure":0.1,"saturation":-0.2}');
+    const filters=Object.assign({},paint.filters);
+    for (const key of Object.keys(c.filters)) {
+      assert(filterNames.includes(key),'Filters are '+filterNames.join(', '));
+      assert(Number.isFinite(c.filters[key]) && c.filters[key]>=-1 && c.filters[key]<=1,'Filter values are -1 to 1');
+      filters[key]=c.filters[key];
+    }
+    paint.filters=filters;
+  }
+  if (c.blendMode!==undefined) paint.blendMode=c.blendMode;
+  if (c.visible!==undefined) paint.visible=!!c.visible;
+  return paint;
+}
+// Autoplay, loop and mute have no documented plugin API. Feature-detect the editor's property and read it back.
+function setPlayback(node,c) {
+  const want={};
+  for (const key of ['autoplay','loop','muted']) if (c[key]!==undefined) want[key]=!!c[key];
+  const manual='Set Autoplay, Loop and Mute in the Prototype panel, under Video.';
+  let current;
+  try {current=node.playbackSettings;} catch (error) {current=undefined;}
+  if (!object(current)) return Object.keys(want).length?{applied:false,requested:want,note:'This Figma version gives plugins no playback setting. '+manual}:undefined;
+  if (Object.keys(want).length) {
+    try {node.playbackSettings=Object.assign({},current,want);}
+    catch (error) {return {applied:false,requested:want,note:String(error.message || error)+'. '+manual};}
+  }
+  let after={};
+  try {after=node.playbackSettings || {};} catch (error) {}
+  const result={applied:Object.keys(want).every(k=>after[k]===want[k])};
+  for (const key of ['autoplay','loop','muted']) if (after[key]!==undefined) result[key]=after[key];
+  if (!result.applied) Object.assign(result,{requested:want,note:'Figma did not keep these. '+manual});
+  return result;
+}
+const clickActions={'play-pause':'TOGGLE_PLAY_PAUSE',play:'PLAY',pause:'PAUSE',mute:'TOGGLE_MUTE_UNMUTE'};
+async function setClick(node,choice) {
+  assert(choice==='none' || clickActions[choice],'onClick is play-pause, play, pause, mute or none');
+  if (typeof node.setReactionsAsync!=='function') return {applied:false,note:'This editor has no prototype interactions.'};
+  const mine=r=>r.trigger && r.trigger.type==='ON_CLICK' && (r.actions || []).some(a=>a.type==='UPDATE_MEDIA_RUNTIME');
+  const keep=(node.reactions || []).filter(r=>!mine(r));
+  if (choice!=='none') keep.push({trigger:{type:'ON_CLICK'},actions:[{type:'UPDATE_MEDIA_RUNTIME',destinationId:node.id,mediaAction:clickActions[choice]}]});
+  try {await node.setReactionsAsync(keep);return {applied:true,onClick:choice};}
+  catch (error) {return {applied:false,note:String(error.message || error)};}
+}
+function boundsOf(node) {
+  const b=node.absoluteBoundingBox;
+  return b?{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)}:{x:node.x,y:node.y,width:node.width,height:node.height};
+}
+function sourceInfo(c) {
+  const s=object(c.source)?c.source:{};
+  const out={};
+  for (const key of ['width','height','duration']) if (Number.isFinite(s[key]) && s[key]>0) out[key]=s[key];
+  if (typeof s.name==='string') out.name=s.name.slice(0,120);
+  return out;
+}
+async function placeMedia(c,refs) {
+  assert(c.media===undefined || /^[a-f0-9]{64}$/.test(c.media),'media is a SHA-256 from pitchdog_media');
+  assert(c.mode===undefined || ['auto','swap','layer','fill','frame'].includes(c.mode),'mode is auto, swap, layer, fill or frame');
+  const source=sourceInfo(c), mode=c.mode || 'auto';
+  let target=c.into!==undefined?await lookup(c.into,refs):null;
+  if (!target && mode!=='frame' && figma.editorType==='slides') {
+    target=figma.currentPage.focusedSlide;
+    assert(target,'Open a slide or pass into with a slide ID');
+  }
+  if (target && target.type==='TEXT') throw Error('Text cannot hold video. Pass a frame, shape, slide or section as into.');
+  if (target) assert(target.type!=='PAGE' && target.type!=='DOCUMENT','into takes a layer, not a page');
+  const known=c.media?await mediaSource(c,refs):null;
+  let holder, placed;
+  if (!known) {
+    assert(target,'Pass media to place, or into with the layer whose media to adjust');
+    holder=mediaPaint(target)>=0?target:('children' in target ? target.children.find(n=>mediaPaint(n)>=0) : null);
+    assert(holder,'No video or image in this layer to adjust. Pass media to place one.');
+    placed='adjusted';
+  } else if (!target || mode==='frame') {
+    const w0=source.width || 1280, h0=source.height || 720, wide=c.width!==undefined?c.width:Math.min(w0,1920);
+    assert(Number.isFinite(wide) && wide>=1 && wide<=10000,'width is 1 to 10000');
+    holder=figma.createFrame();
+    holder.resize(Math.round(wide),Math.max(1,Math.round(wide*h0/w0)));
+    if (target && 'appendChild' in target) target.appendChild(holder);
+    if (Number.isFinite(c.x) && Number.isFinite(c.y)) {holder.x=c.x;holder.y=c.y;}
+    else if (!target) {const center=figma.viewport.center;holder.x=Math.round(center.x-holder.width/2);holder.y=Math.round(center.y-holder.height/2);}
+    holder.fills=[];holder.clipsContent=true;
+    placed='frame';
+  } else if (mode==='swap' || (mode==='auto' && mediaPaint(target)>=0)) {
+    assert(mediaPaint(target)>=0,'swap needs a layer that already holds a video or image');
+    holder=target;placed='swap';
+  } else if (mode==='layer' || (mode==='auto' && mediaContainers.has(target.type))) {
+    assert(mediaContainers.has(target.type),'layer mode needs a frame, component, section, group or slide');
+    const existing='children' in target ? target.children.find(n=>n.getPluginData && n.getPluginData('pitchdogMedia')==='1') : null;
+    if (existing && c.replace!==false) {holder=existing;placed='swap';}
+    else {
+      holder=figma.createRectangle();
+      if (target.type==='GROUP') {target.insertChild(0,holder);holder.x=target.x;holder.y=target.y;}
+      else {
+        target.insertChild(c.front?target.children.length:0,holder);
+        if (target.layoutMode && target.layoutMode!=='NONE') holder.layoutPositioning='ABSOLUTE';
+        holder.x=0;holder.y=0;
+      }
+      holder.resize(Math.max(0.01,target.width),Math.max(0.01,target.height));
+      if ('constraints' in holder && target.type!=='GROUP') holder.constraints={horizontal:'STRETCH',vertical:'STRETCH'};
+      if ('cornerRadius' in target && typeof target.cornerRadius==='number' && target.cornerRadius>0 && !target.clipsContent) holder.cornerRadius=target.cornerRadius;
+      holder.setPluginData('pitchdogMedia','1');
+      placed='layer';
+    }
+  } else {
+    assert('fills' in target,'This layer cannot hold a fill. Pass a frame, shape or slide.');
+    holder=target;placed='fill';
+  }
+  try {
+    if (c.matchAspect && source.width && source.height) {
+      const box=placed==='layer' || (placed==='swap' && holder!==target && target) ? target : holder;
+      if (box.type!=='SLIDE' && typeof box.resize==='function') box.resize(box.width,Math.max(1,Math.round(box.width*source.height/source.width)));
+    }
+    const index=mediaPaint(holder), fills=index>=0 || placed==='fill' ? (holder.fills===figma.mixed?[]:holder.fills.slice()) : [];
+    const old=index>=0?fills[index]:null;
+    const paint=buildPaint(c,old,known,holder,source.width?source:holder.getPluginData && holder.getPluginData('pitchdogSource')?JSON.parse(holder.getPluginData('pitchdogSource')):source);
+    if (index>=0) fills[index]=paint;
+    else if (placed==='fill' && c.replaceFills===false) fills.push(paint);
+    else fills.splice(0,fills.length,paint);
+    holder.fills=fills;
+    if (known && holder.setPluginData) holder.setPluginData('pitchdogSource',JSON.stringify(source));
+    if (c.name!==undefined || placed==='frame' || placed==='layer') holder.name=String(c.name || source.name || (known && known.kind==='image'?'Image':'Video')).slice(0,200);
+  } catch (error) {
+    if (placed==='frame' || placed==='layer') holder.remove();
+    throw error;
+  }
+  refs.nodes.set(holder.id,holder);
+  const isVideo=holder.fills!==figma.mixed && holder.fills.some(p=>p.type==='VIDEO');
+  // New motion behaves like motion on the web: it plays, loops and stays silent unless asked otherwise.
+  const fresh=placed==='frame' || placed==='layer' || placed==='fill', pick=(v)=>v===undefined && fresh?true:v;
+  const playback=isVideo?setPlayback(holder,{autoplay:pick(c.autoplay),loop:pick(c.loop),muted:pick(c.muted)}):undefined;
+  const click=isVideo && c.onClick!==undefined?await setClick(holder,c.onClick):undefined;
+  if (c.reveal) {figma.currentPage.selection=[holder];figma.viewport.scrollAndZoomIntoView([holder]);}
+  const paint=holder.fills.find(p=>p.type==='VIDEO' || p.type==='IMAGE');
+  const out=Object.assign(summary(holder),{placed,kind:paint.type==='VIDEO'?'video':'image',fit:Object.keys(fits).find(k=>fits[k]===paint.scaleMode),bounds:boundsOf(holder)});
+  if (holder.parent) out.parent=summary(holder.parent);
+  if (Object.keys(source).length) out.media=source;
+  if (playback) out.playback=playback;
+  if (click) out.click=click;
+  for (const key of ['rotation','opacity','filters','scalingFactor']) if (paint[key]!==undefined) out[key]=paint[key];
+  return out;
+}
 function nativeAsset(id) {
   const a=assetCache.get(id);assert(a,'Missing staged asset');return a;
 }
@@ -1173,6 +1395,7 @@ async function execute(c, refs) {
     const all = n.children, offset = integer(c.offset,0,0,1000000), limit = integer(c.limit,100,1,1000);
     return {total:all.length, nodes:all.slice(offset,offset+limit).map(child=>record(child,c.fields))};
   }
+  if (c.op === 'media') return placeMedia(c,refs);
   if (c.op === 'create' || c.op === 'clone' || c.op === 'svg' || c.op === 'instance') {
     let parent = c.parent ? await lookup(c.parent,refs) : null;
     if (parent && parent.type === 'PAGE') await parent.loadAsync();
@@ -1270,9 +1493,9 @@ async function execute(c, refs) {
   } else throw Error('Unknown command: ' + c.op);
   return summary(node);
 }
-const mutations = new Set(['create','clone','svg','instance','update','move','imageFill','delete','transition','script','setProperties']);
+const mutations = new Set(['create','clone','svg','instance','update','move','imageFill','delete','transition','script','setProperties','media']);
 async function batch(commands,context) {
-  const refs = {aliases:new Map(), nodes:new Map(), actor:context && typeof context.actor==='string' ? context.actor.slice(0,80) : null}, results = [];
+  const refs = {aliases:new Map(), nodes:new Map(), actor:context && typeof context.actor==='string' ? context.actor.slice(0,80) : null, media:context && context.media}, results = [];
   let modifying = false;
   const review={layers:[],receipts:[],opaque:false};
   const report=()=>review.layers.length || review.receipts.length || review.opaque ? {review} : {};
@@ -1312,8 +1535,8 @@ figma.ui.onmessage = async msg => {
     const run = async () => {
       let result;
       try {
-        if (msg.probe) result={ok:true,missing:msg.probe.filter(id=>!assetCache.has(id))};
-        else {stageAssets(msg.incoming,msg.required);result=await batch(msg.commands,{actor:msg.actor});}
+        if (msg.probe) result={ok:true,missing:msg.probe.filter(id=>!assetCache.has(id)),missingMedia:(msg.probeMedia || []).filter(id=>!mediaHashes.has(id))};
+        else {stageAssets(msg.incoming,msg.required);result=await batch(msg.commands,{actor:msg.actor,media:msg.media});}
       } catch (error) {result={ok:false,error:String(error.message || error)};}
       figma.ui.postMessage({type:'result',request:msg.request,result});
     };

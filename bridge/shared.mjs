@@ -1,13 +1,14 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
+import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
 
 export const stateDir = process.env.PITCHDOG_STATE || join(homedir(), 'Library', 'Application Support', 'pitch.dog bridge', 'state');
 export const socketPath = join(stateDir, 'agent.sock');
 export const port = Number(process.env.PITCHDOG_PORT || 47831);
 export const maxBytes = 12 * 1024 * 1024;
-export const version = '5.0.0';
+export const version = '6.0.0';
 // Feature gates compare versions. An exact match would lock newer panels out of older features.
 export function atLeast(actual, wanted) {
   const parse = v => String(v || '0').split('.').map(n => parseInt(n, 10) || 0);
@@ -16,9 +17,13 @@ export function atLeast(actual, wanted) {
   return true;
 }
 
-function request(path, data = {}) {
+// Streams a local file to the helper as raw bytes. With size 0 it only asks whether the helper has it.
+export function uploadMedia(file, sha, size) {
+  return request('/media', null, {headers:{'Content-Type':'application/octet-stream','Content-Length':size,'x-media-sha256':sha}, file:size?file:null});
+}
+function request(path, data = {}, raw) {
   return new Promise((resolve, reject) => {
-    const req = http.request({socketPath, path, method: 'POST', headers: {'Content-Type': 'application/json'}}, res => {
+    const req = http.request({socketPath, path, method: 'POST', headers: raw?.headers || {'Content-Type': 'application/json'}}, res => {
       let raw = '';
       res.setEncoding('utf8');
       res.on('data', chunk => { raw += chunk; });
@@ -32,8 +37,10 @@ function request(path, data = {}) {
       });
     });
     req.on('error', error => {if (['ENOENT','ECONNREFUSED'].includes(error.code)) error.message='Bridge service is offline. Run Install.command.';reject(error);});
-    req.setTimeout(path==='/run'?Math.max(75000,(data.timeoutMs || 60000)+65000):75000, () => req.destroy(new Error('Bridge request timed out. Inspect the file before retrying an edit.')));
-    req.end(JSON.stringify(data));
+    req.setTimeout(path==='/run'?Math.max(75000,(data.timeoutMs || 60000)+65000):path==='/media'?600000:75000, () => req.destroy(new Error('Bridge request timed out. Inspect the file before retrying an edit.')));
+    if (raw?.file) fs.createReadStream(raw.file).on('error',error=>req.destroy(error)).pipe(req);
+    else if (raw) req.end();
+    else req.end(JSON.stringify(data));
   });
 }
 export const reads=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export','audit','catalog','handoff','changes','selectionStatus','view']);
@@ -42,6 +49,7 @@ export const reads=new Set(['context','read','children','query','slides','fonts'
 export async function agent(path,data={}) {
   if (path!=='/run') return request(path,data);
   if (data.timeoutMs===undefined && data.commands?.some(c=>c?.op==='script')) data={...data,timeoutMs:600000};
+  else if (data.timeoutMs===undefined && data.commands?.some(c=>c?.op==='media' && c.media)) data={...data,timeoutMs:300000};
   if (typeof data.file==='string' && /^(?:key:|name:|https:\/\/)/.test(data.file)) {
     const target=await request('/resolve',{file:data.file});data={...data,file:target.id};
   }

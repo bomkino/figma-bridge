@@ -1,4 +1,4 @@
-import {save,remove,restore,retention,putAsset,readAsset,jobAssets,spool,resultOf,trimOutputs} from './storage.mjs';
+import {save,remove,restore,retention,putAsset,readAsset,jobAssets,spool,resultOf,trimOutputs,putMedia,hasMedia,mediaPath,mediaInfo,jobMedia} from './storage.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import { join } from 'node:path';
@@ -215,7 +215,7 @@ function dispatch(file) {
     clearTimeout(job.timer);
     job.timer=setTimeout(()=>releaseOffer(file,job),Math.min(3000,Math.max(1,r.deadline-Date.now())));
   } else startJob(file,job);
-  wake(file,{job:{id:r.id,actor:r.actor,label:r.label,started:r.started || Date.now(),deadline:r.deadline,assets:r.assets,commands:job.commands,offer:r.offer,needsAck}});
+  wake(file,{job:{id:r.id,actor:r.actor,label:r.label,started:r.started || Date.now(),deadline:r.deadline,assets:r.assets,media:r.media || [],commands:job.commands,offer:r.offer,needsAck}});
 }
 function startJob(file,job) {
   Object.assign(job.r,{state:'running',started:Date.now(),deadline:Date.now()+job.r.timeout});
@@ -357,6 +357,12 @@ const pluginHandler = handler(async (req, res) => {
     if (typeof data.paused==='boolean') {file.paused=data.paused;trackSession(file);wake(file,{paused:file.paused});}
     return send(res,200,info(file));
   }
+  if (req.url==='/media') {
+    if (!file.job || file.job.r.id!==data.jobId || !(file.job.r.media || []).includes(data.sha)) fail(403,'Media is outside this job');
+    const path=mediaPath(data.sha);
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':fs.statSync(path).size,'Cache-Control':'no-store'});
+    return new Promise((resolve,reject)=>fs.createReadStream(path).on('error',reject).on('end',resolve).pipe(res));
+  }
   if (req.url==='/asset') {
     if (!file.job || file.job.r.id!==data.jobId || !file.job.r.assets.includes(data.sha)) fail(403,'Asset is outside this job');
     return send(res,200,{base64:readAsset(data.sha)});
@@ -389,6 +395,18 @@ const pluginHandler = handler(async (req, res) => {
 const plugin = http.createServer(pluginHandler);
 
 const control = http.createServer(handler(async (req,res) => {
+  if (req.url==='/media') {
+    // Raw bytes, not JSON: video is up to 100 MiB. An empty body only asks whether the helper has it.
+    if (req.method!=='POST') fail(405,'POST required');
+    const sha=req.headers['x-media-sha256'];
+    if (typeof sha!=='string' || !/^[a-f0-9]{64}$/.test(sha)) fail(400,'Send x-media-sha256');
+    if (req.headers['content-length']==='0') {req.resume();return send(res,200,{sha,present:hasMedia(sha),size:mediaInfo(sha)?.size});}
+    const pinned=new Set();
+    for (const r of records.values()) if (!terminal(r)) for (const id of r.media || []) pinned.add(id);
+    try {return send(res,200,await putMedia(req,sha,pinned));}
+    // A rejected upload may still be streaming. Close the connection so its bytes never reach the next request.
+    catch(error) {res.setHeader('Connection','close');fail(/exceeds/.test(error.message)?413:400,error.message);}
+  }
   const data = await body(req);
   if (req.url==='/resolve') {
     const file=resolveFile(data.file);
@@ -486,13 +504,15 @@ const control = http.createServer(handler(async (req,res) => {
   if (file.queue.length>=16) fail(429,'File queue is full. Wait for existing requests.');
   const transient=!data.requestId && !data.detach && data.commands.every(c=>readOps.has(c?.op));
   if (!transient && records.size>=2048) fail(429,'Receipt capacity reached. Wait for a receipt to expire.');
-  const timeout=data.timeoutMs??(data.commands.some(c=>c?.op==='script')?600000:60000);
+  const media=jobMedia(data.commands);
+  if (data.commands.some(c=>c?.op==='media') && !atLeast(file.version,'6.0.0')) fail(409,'Reopen the updated Figma plugin (v6) to place video and GIFs.');
+  const timeout=data.timeoutMs??(data.commands.some(c=>c?.op==='script')?600000:media.length?300000:60000);
   if (!Number.isInteger(timeout) || timeout<1000 || timeout>3600000) fail(400,'timeoutMs must be 1,000–3,600,000');
   const actor=String(data.actor || 'Local agent').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,80) || 'Local agent';
   const assets=jobAssets(data.commands);
   if (assets.length && file.protocol<2) fail(409,'Reopen the updated Figma plugin to use assets and scripts.');
   const label=String(data.label || [...new Set(data.commands.map(c=>c?.op || 'command'))].slice(0,3).join(', ')+' · '+data.commands.length+' command'+(data.commands.length===1?'':'s')).replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,120);
-  const r={id:randomUUID(),requestId,file:file.id,fileKey:file.fileKey,fileName:file.name,state:'queued',actor,label,signature,assets,
+  const r={id:randomUUID(),requestId,file:file.id,fileKey:file.fileKey,fileName:file.name,state:'queued',actor,label,signature,assets,media,
     queuedAt:Date.now(),deadline:Date.now()+60000,timeout,transient};
   writeRecord(r);
   const job={r,commands:data.commands,waiters:new Set(),detached:data.detach===true};

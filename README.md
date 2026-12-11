@@ -2,6 +2,12 @@
 
 Edit Figma Design files, Slides decks and FigJam boards from Codex, Claude, or a local CLI on macOS. Open the bridge in up to six files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
 
+## Release 6.0
+
+**Motion media in one call.** `pitchdog_media` takes a local MP4, MOV, WebM or GIF and places it into a frame, a shape, a slide, or a new frame sized to the clip. The media is framed and stretches with its frame, and it plays, loops and is muted by default. Placing again into the same layer swaps it in place. The same call changes fit, focus, crop, filters, playback and click-to-play. The panel has a **Place video or GIF** picker that also takes a dropped file. Files up to 100 MB stream to Figma as raw bytes. [Motion media guide](COMMANDS.md#motion-media)
+
+To upgrade, update the checkout, run `./Install.command`, then reopen the plugin in each open file. Start a fresh agent session to load `pitchdog_media`. Placing video needs a paid Figma plan.
+
 ## Release 5.0
 
 Select something in Figma and ask your agent about it. The agent knows which file is open and what you selected, and it can look at it. [v5 command guide](COMMANDS.md) · [Release audit](SCORECARD.md#version-50)

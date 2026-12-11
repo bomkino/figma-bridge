@@ -1,9 +1,10 @@
 import {capture,compare} from './snapshot.mjs';
 import fs from 'node:fs';
-import {dirname,join,resolve} from 'node:path';
+import {dirname,join,resolve,basename,extname} from 'node:path';
 import {createHash} from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { agent, version } from './shared.mjs';
+import { agent, version, uploadMedia } from './shared.mjs';
+import { probeFile, listMedia, mediaLimit } from './media.mjs';
 import { instructions, loadGuide, extractImages, promptList, getPrompt } from './kit.mjs';
 
 const guide = loadGuide(new URL('../COMMANDS.md',import.meta.url));
@@ -104,6 +105,61 @@ const jobsTool={name:'pitchdog_jobs',title:'Jobs and history',description:'List 
   inputSchema:{type:'object',additionalProperties:false,properties:{action:{enum:['list','history','get','cancel','pause','resume']},file:{type:'string'},id:{type:'string'},search:{type:'string'},offset:{type:'integer',minimum:0}},required:['action']},
   annotations:{destructiveHint:false,openWorldHint:false}};
 tools.push(jobsTool);
+const mediaTool={name:'pitchdog_media',title:'Place video and GIFs',
+  description:'The one call for motion media. Give a local MP4, MOV, WebM, GIF, PNG or JPEG path. With into (a frame, shape, slide, section or "selection") it fills that layer: frames and slides get a media layer that stretches with them, at the back, with the corner radius kept. A layer that already holds video or an image is swapped in place with its settings kept. Without into it makes a new frame sized to the clip (in Slides, it fills the open slide). New video autoplays, loops and is muted unless you say otherwise. Omit path to adjust the media in into. Pass list with a folder to pick a file first. Returns the layer, its size, playback state and a view.',
+  inputSchema:{type:'object',additionalProperties:false,properties:{
+    file:fileTarget,
+    path:{type:'string',description:'Local media file, up to 100 MB. Omit to adjust the media already in into.'},
+    list:{type:'string',description:'A folder. Returns its media with size, width, height and duration, and places nothing.'},
+    into:{type:'string',description:'Layer ID, "selection", or a slide ID. Omit for a new frame.'},
+    mode:{enum:['auto','swap','layer','fill','frame'],description:'auto (default) picks swap, layer or fill from the target. fill puts the media on into itself; frame always makes a new frame (inside into if given).'},
+    fit:{enum:['cover','contain','crop','tile'],description:'cover (default) fills and crops, contain shows it whole, crop uses crop, tile repeats.'},
+    focus:{description:'With cover: the part to keep in frame. center, top, bottom, left, right, top-left, top-right, bottom-left, bottom-right, or {x,y} from 0 to 1.'},
+    crop:{type:'object',description:'{x,y,width,height} as fractions of the media, 0 to 1.',properties:{x:{type:'number'},y:{type:'number'},width:{type:'number'},height:{type:'number'}}},
+    matchAspect:{type:'boolean',description:'Resize the frame or layer height to the media aspect ratio. Not for slides.'},
+    width:{type:'number',description:'New frame width. Default: the clip width up to 1920.'},
+    x:{type:'number'},y:{type:'number'},
+    name:{type:'string',description:'Layer name. Default: the file name.'},
+    autoplay:{type:'boolean'},loop:{type:'boolean'},muted:{type:'boolean',description:'Default true for new video: browsers block autoplay with sound.'},
+    onClick:{enum:['play-pause','play','pause','mute','none'],description:'Prototype click on the video'},
+    rotation:{enum:[0,90,180,270]},opacity:{type:'number',minimum:0,maximum:1},tileScale:{type:'number'},
+    filters:{type:'object',description:'-1 to 1 each: exposure, contrast, saturation, temperature, tint, highlights, shadows'},
+    front:{type:'boolean',description:'Put a new media layer in front of the frame contents instead of behind'},
+    view:{type:'boolean',description:'Return an image of the result. Default true.'},
+    actor:actorLabel
+  }},annotations:{destructiveHint:false,openWorldHint:false}};
+tools.push(mediaTool);
+function hashFile(path) {
+  return new Promise((ok,fail)=>{
+    const hash=createHash('sha256');
+    fs.createReadStream(path).on('data',c=>hash.update(c)).on('error',fail).on('end',()=>ok(hash.digest('hex')));
+  });
+}
+const mediaKeys=['mode','fit','focus','crop','matchAspect','width','x','y','name','autoplay','loop','muted','onClick','rotation','opacity','tileScale','filters','front'];
+async function media(args={}) {
+  if (args.list) {const folder=resolve(args.list);return {folder,media:listMedia(folder)};}
+  const command={op:'media',as:'m'};
+  for (const key of mediaKeys) if (args[key]!==undefined) command[key]=args[key];
+  if (args.into!==undefined) command.into=['selection','$selection'].includes(args.into)?'$selection':args.into;
+  let label='Adjust media';
+  if (args.path) {
+    const path=resolve(args.path);
+    const info=probeFile(path);
+    if (info.bytes>mediaLimit) throw Error('Media exceeds 100 MB, the Figma limit. Export a smaller file.');
+    const sha=await hashFile(path);
+    if (!(await uploadMedia(path,sha,0)).present) await uploadMedia(path,sha,info.bytes);
+    const name=basename(path,extname(path));
+    command.media=sha;command.source={width:info.width,height:info.height,duration:info.duration,name};
+    label='Place '+name;
+  } else if (!args.into) throw Error('Pass path to place media, list to browse a folder, or into to adjust placed media.');
+  const commands=[command];
+  if (args.view!==false) commands.push({op:'view',ids:['@m'],maxSize:768});
+  const reply=await agent('/run',{file:args.file,actor:args.actor || peerName,label,commands});
+  if (!reply.ok) return reply;
+  const out=reply.results[0];
+  if (reply.results[1]) out.view=reply.results[1].views;
+  return out;
+}
 async function manage({action,file,id,search,offset}) {
   if (action==='history') return agent('/history',{file,search,offset});
   if (action==='list') return agent('/jobs',{file});
@@ -185,6 +241,7 @@ async function rpc(msg) {
         else if (name==='pitchdog_jobs') value=await manage(args);
         else if (name==='pitchdog_edit') value=await agent('/run',{...args,actor:args.actor || peerName});
         else if (name==='pitchdog_view') value=await view(args);
+        else if (name==='pitchdog_media') value=await media(args);
         else throw Error('Unknown tool');
         const content=typeof value==='string'?[]:extractImages(value);
         content.unshift({type:'text',text:typeof value==='string'?value:JSON.stringify(value)});
@@ -206,6 +263,9 @@ Look        view [FILE] [out.png] [maxSize] · export FILE NODE out.png [scale]
 Edit        run FILE [JSON | @batch.json | -] [REQUEST_ID] · submit FILE @batch.json [ID]
             script FILE script.js [--attach name=path] [--args JSON] [--as LABEL] [--detach]
             asset PATH
+Media       media FILE PATH [--into ID|selection] [--fit cover|contain|crop|tile] [--focus top]
+                  [--no-loop] [--no-autoplay] [--sound] [--click play-pause] [--aspect] [--width N]
+            media FILE --into ID [options]  (adjust placed media) · media list FOLDER
 Jobs        jobs [FILE] · history [FILE] [SEARCH] · job ID · cancel ID · pause FILE · resume FILE
 Reference   guide [TOPIC | all]
 Agents      stdio  (Model Context Protocol server for Codex and Claude)`;
@@ -267,6 +327,40 @@ try {
     console.log(JSON.stringify(result,null,2));if (!result.ok) process.exitCode=1;
   } else if (command==='guide') console.log(guide.read(file));
   else if (command==='version' || command==='--version') console.log(version);
+  else if (command==='media') {
+    // pitchdog media FILE PATH [options], pitchdog media FILE --into ID [options], pitchdog media list FOLDER
+    if (file==='list') console.log(JSON.stringify(await media({list:input || '.'}),null,2));
+    else {
+      const args={file:file==='-'?undefined:file==='.'?projectTarget():file,view:false};
+      const rest=process.argv.slice(4);
+      if (input && !input.startsWith('--')) args.path=input; else if (input) rest.unshift(input);
+      for (let i=0;i<rest.length;i++) {
+        const flag=rest[i], next=()=>{const v=rest[++i];if (v===undefined) throw Error('Missing value for '+flag);return v;};
+        if (flag==='--into') args.into=next();
+        else if (flag==='--fit') args.fit=next();
+        else if (flag==='--focus') args.focus=next();
+        else if (flag==='--mode') args.mode=next();
+        else if (flag==='--name') args.name=next();
+        else if (flag==='--width') args.width=Number(next());
+        else if (flag==='--opacity') args.opacity=Number(next());
+        else if (flag==='--rotation') args.rotation=Number(next());
+        else if (flag==='--click') args.onClick=next();
+        else if (flag==='--filters') args.filters=JSON.parse(next());
+        else if (flag==='--aspect') args.matchAspect=true;
+        else if (flag==='--front') args.front=true;
+        else if (flag==='--no-loop') args.loop=false;
+        else if (flag==='--loop') args.loop=true;
+        else if (flag==='--no-autoplay') args.autoplay=false;
+        else if (flag==='--autoplay') args.autoplay=true;
+        else if (flag==='--sound') args.muted=false;
+        else if (flag==='--muted') args.muted=true;
+        else throw Error('Unknown option '+flag);
+      }
+      const result=await media(args);
+      console.log(JSON.stringify(result,null,2));
+      if (result.ok===false) process.exitCode=1;
+    }
+  }
   else if (command==='view') {
     // pitchdog view [FILE] [out.png] [maxSize]. Without an output path it prints the layer summary.
     const result=await view({file:file==='-'?undefined:file,maxSize:requestId?Number(requestId):undefined});
