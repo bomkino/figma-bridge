@@ -531,11 +531,13 @@ const control = http.createServer(handler(async (req,res) => {
   if (file.queue.length>=16) fail(429,'File queue is full. Wait for existing requests.');
   const transient=!data.requestId && !data.detach && data.commands.every(c=>readOps.has(c?.op));
   if (!transient && records.size>=2048) fail(429,'Receipt capacity reached. Wait for a receipt to expire.');
+  if (!atLeast(file.version,'7.1.0') && data.commands.some(c=>['posterStatus','switchPosters','revealGuide','selectReveal'].includes(c?.op)))
+    fail(409,'Reopen pitch.dog bridge in this file to use deck tools (v7.1).');
   const media=jobMedia(data.commands);
   if (!atLeast(file.version,'7.0.0') && (media.length>6 || data.commands.some(c=>['locate','build','version','fileLink'].includes(c?.op) || c?.poster!==undefined || c?.showPoster!==undefined || c?.source?.format==='webp')))
     fail(409,'Close and reopen pitch.dog bridge in this file to use v7 features.');
   if (data.commands.some(c=>c?.op==='media') && !atLeast(file.version,'6.0.0')) fail(409,'Reopen the updated Figma plugin (v6) to place video and GIFs.');
-  const timeout=data.timeoutMs??(data.commands.some(c=>c?.op==='script')?600000:media.length?300000:60000);
+  const timeout=data.timeoutMs??(data.commands.some(c=>c?.op==='script')?600000:media.length || data.commands.some(c=>c?.op==='switchPosters')?300000:60000);
   if (!Number.isInteger(timeout) || timeout<1000 || timeout>3600000) fail(400,'timeoutMs must be 1,000–3,600,000');
   const actor=String(data.actor || 'Local agent').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,80) || 'Local agent';
   const assets=jobAssets(data.commands);

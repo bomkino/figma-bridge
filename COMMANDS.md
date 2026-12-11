@@ -344,6 +344,30 @@ Still WebP decodes locally to PNG with alpha. The panel scales images larger tha
 
 To show an attached poster pass `{"into":"31:7","showPoster":true}`. Pass false to restore the video or `"poster":null` to remove the still. In **Video poster**, choose a still, then choose **Show video** before presenting. These are alternate fills on one layer. Figma's [video paint](https://developers.figma.com/docs/plugins/api/Paint/) has no native pause poster. Check playback after switching. The bridge restores readable playback flags on swaps, records requested flags, and reports any setting it cannot verify.
 
+## Deck tools
+
+In Slides, open **Slide tools**. The scan counts bridge poster pairs separately from unpaired videos. **Show stills** and **Show videos** switch all eligible pairs in one undo step. The count updates after a switch. Refresh it after editing individual fills elsewhere. A video pause event does not activate a poster.
+
+For agents, first run `[{"op":"posterStatus"}]` with `pitchdog_edit`. The response counts `stills`, `videos`, `broken` pairs and `skipped` branches. To prepare a deck with three stills for presenting, send the following command.
+
+```json
+[{"op":"switchPosters","show":"videos","expectCount":3}]
+```
+
+Use `"show":"stills"` for review. Optional `expectCount` is the number of layers that would change. A mismatch stops the switch. In Design, specify a `root` ID or `"$page"`. In Slides, omit `root` for the deck or provide a slide ID for a narrower pass. Locked and invisible branches, instance contents and damaged poster pairs are left alone. The bridge tries to restore earlier fills if Figma rejects a switch. Review `unverified` and `checkPlayback` when returning to videos.
+
+For native reveals on the original slide, select objects and choose **Use selected objects**. The panel orders them from top to bottom, breaking ties by horizontal position. Agents can provide a specific order.
+
+```json
+[{"op":"revealGuide","ids":["31:9","31:8","31:10"]}]
+```
+
+Choose **Select first**, add the effect in **Animate → Object animations**, then **Select next**. The guide follows up to 100 objects on one slide. It checks the parent slide again before selecting each object. It does not duplicate slides, apply animation settings or claim to verify them. For programmatic selection alone, send `{"op":"selectReveal","slide":"31:7","id":"31:9"}`.
+
+Figma exposes [native object animation controls](https://help.figma.com/hc/en-us/articles/30601608159383-Animate-objects-on-a-slide) in the editor. The [plugin SlideNode API](https://developers.figma.com/docs/plugins/api/SlideNode/) can set transitions between slides. Figma’s [Motion timeline](https://developers.figma.com/docs/plugins/api/figma-motion/) is separate from the Slides animation sequence.
+
+Use **Share** in Figma for [link access](https://help.figma.com/hc/en-us/articles/360040531773-Share-files-and-prototypes). To [move an open file to trash](https://help.figma.com/hc/en-us/articles/360047512294-Delete-and-restore-files), open its title menu and choose Trash. The bridge never shares or trashes a file on your behalf.
+
 ## Slide production
 
 Start with a named version. The bridge asks [Figma version history](https://developers.figma.com/docs/plugins/api/properties/figma-saveversionhistoryasync/) to save the file. If the editor refuses or returns no version ID, the batch stops before later commands. Figma may still be syncing recent edits. Restore a saved version from Figma's version history.

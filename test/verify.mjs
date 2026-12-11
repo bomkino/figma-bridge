@@ -2,6 +2,7 @@ import './v4.mjs';
 import './v5.mjs';
 import './v6.mjs';
 import './v7.mjs';
+import './v71.mjs';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -556,6 +557,8 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     try {
       await control('/pause',{file:s.id,paused:true});
       await control('/pause',{file:s.id,paused:false});
+      const old=await control('/run',{file:s.id,commands:[{op:'switchPosters',show:'stills'}]});
+      assert.equal(old.status,409);assert.match(old.data.error,/7\.1/);
       const packet=await (await api('/poll',{...s,pauseRevision:0},key)).json();
       assert.equal(packet.pauseRevision,2);assert.equal(packet.paused,false);
       assert.equal(packet.retryMs,undefined);

@@ -20,7 +20,7 @@ const writable = new Set((
 const readable = new Set(Array.from(writable).concat(['id','type','width','height','absoluteBoundingBox','absoluteTransform','componentProperties','textStyleId','fillStyleId','strokeStyleId','effectStyleId']));
 function assert(condition, message) { if (!condition) throw Error(message); }
 function summary(n) { return {id:n.id, type:n.type, name:n.name}; }
-const version='7.0.0';
+const version='7.1.0';
 function meta() { let fileKey=null;try {fileKey=figma.fileKey || null;} catch {}
   return {name:figma.root.name, editor:figma.editorType, page:figma.currentPage.name,version,fileKey}; }
 // The helper learns the live selection, so an agent knows what the designer means by "this".
@@ -1316,14 +1316,7 @@ async function placeMedia(c,refs) {
     const index=mediaPaint(holder), fills=index>=0 || placed==='fill' ? (holder.fills===figma.mixed?[]:holder.fills.slice()) : [];
     const old=index>=0?fills[index]:null;
     previousVideo=!!old && old.type==='VIDEO';
-    if (previousVideo) {
-      // Figma may reset the player's flags as soon as fills is assigned.
-      try {prior=JSON.parse(holder.getPluginData('pitchdogPlayback') || '{}');} catch {}
-      try {
-        const live=holder.playbackSettings;
-        if (live) for (const k of ['autoplay','muted','loop']) if (typeof live[k]==='boolean') prior[k]=live[k];
-      } catch {}
-    }
+    if (previousVideo) prior=readPlayback(holder,old.visible!==false);
     const paint=buildPaint(c,old,known,holder,source.width?source:holder.getPluginData && holder.getPluginData('pitchdogSource')?JSON.parse(holder.getPluginData('pitchdogSource')):source);
     if (index>=0) fills[index]=paint;
     else if (placed==='fill' && c.replaceFills===false) fills.push(paint);
@@ -1451,11 +1444,147 @@ async function namedVersion(c) {
   assert(saved && saved.id,'Figma did not confirm this version. Save it manually before continuing.');
   return {versionId:saved.id,title:c.title.trim()};
 }
+// A poster is an adjacent VIDEO/IMAGE pair created by this plugin. Never
+// infer the user's intent from an unrelated image or reorder existing fills.
+function pairedFills(node) {
+  if (!node.getPluginData || !('fills' in node)) return null;
+  const id=node.getPluginData('pitchdogPoster');
+  if (!id) return null;
+  const fills=node.fills;
+  if (!Array.isArray(fills)) return {invalid:true};
+  const i=fills.findIndex((p,i)=>p.type==='VIDEO' && fills[i+1] && fills[i+1].type==='IMAGE' && fills[i+1].imageHash===id);
+  if (i<0 || fills.filter(p=>p.type==='VIDEO').length!==1 ||
+      (fills[i].visible!==false)===(fills[i+1].visible!==false)) return {invalid:true};
+  return {i,fills,still:fills[i+1].visible!==false};
+}
+function readPlayback(node,includeLive=true) {
+  const flags={};
+  try {
+    const saved=JSON.parse(node.getPluginData('pitchdogPlayback') || '{}');
+    for (const k of ['autoplay','muted','loop']) if (typeof saved[k]==='boolean') flags[k]=saved[k];
+  } catch {}
+  if (includeLive) try {
+    const live=node.playbackSettings;
+    if (live) for (const k of ['autoplay','muted','loop']) if (typeof live[k]==='boolean') flags[k]=live[k];
+  } catch {}
+  return flags;
+}
+async function deckPosters(c,refs) {
+  const writing=c.op==='switchPosters';
+  if (writing) assert(c.show==='stills' || c.show==='videos','Choose stills or videos');
+  const still=c.show==='stills',stack=[];
+  if (c.root) {
+    const root=await lookup(c.root,refs);
+    assert(root.type!=='DOCUMENT','Choose a slide, frame or page');
+    if (root.type==='PAGE') await root.loadAsync();
+    for (let p=root.parent;p && p.type!=='PAGE' && p.type!=='DOCUMENT';p=p.parent)
+      assert(!p.locked && p.visible!==false && p.type!=='INSTANCE','Choose an unlocked, visible root outside an instance');
+    stack.push(root);
+  } else {
+    assert(figma.editorType==='slides','Provide a root in Design, or use this command in Slides');
+    for (const row of figma.getSlideGrid()) for (const slide of row) stack.push(slide);
+  }
+  const result={pairs:0,stills:0,videos:0,skipped:0,broken:0,issues:[]},targets=[];
+  while (stack.length) {
+    const n=stack.pop();
+    if (n.locked || n.visible===false || n.type==='INSTANCE') {result.skipped++;continue;}
+    if ('children' in n) for (const child of n.children) stack.push(child);
+    const pair=pairedFills(n);
+    if (!pair) continue;
+    if (pair.invalid) {
+      result.broken++;
+      if (result.issues.length<20) result.issues.push(summary(n));
+      continue;
+    }
+    result.pairs++;result[pair.still?'stills':'videos']++;
+    if (writing && pair.still!==still) targets.push({node:n,pair});
+  }
+  if (!writing) return result;
+  if (c.expectCount!==undefined) assert(c.expectCount===targets.length,'The number of switches changed. Scan the deck again.');
+  const done=[],unverified=[];
+  try {
+    for (const entry of targets) {
+      const {node,pair}=entry,i=pair.i,fills=pair.fills.slice();
+      entry.flags=readPlayback(node,!pair.still);
+      entry.saved=node.getPluginData('pitchdogPlayback');
+      fills[i]=Object.assign({},fills[i],{visible:!still});
+      fills[i+1]=Object.assign({},fills[i+1],{visible:still});
+      done.push(entry);
+      node.fills=fills;
+      const actual=pairedFills(node);
+      assert(actual && !actual.invalid && actual.still===still,'Figma rejected the switch on '+node.id);
+      if (Object.keys(entry.flags).length) node.setPluginData('pitchdogPlayback',JSON.stringify(entry.flags));
+      if (!still) {
+        const state=setPlayback(node,entry.flags);
+        if (!state || !state.applied || Object.keys(entry.flags).length!==3) unverified.push(node.id);
+      }
+    }
+  } catch (error) {
+    const failed=[];
+    for (const entry of done.reverse()) {
+      try {
+        entry.node.fills=entry.pair.fills;
+        entry.node.setPluginData('pitchdogPlayback',entry.saved);
+        if (!entry.pair.still) setPlayback(entry.node,entry.flags);
+      } catch {failed.push(entry.node.id);touch(entry.node,refs);}
+    }
+    throw Error(String(error.message || error)+(failed.length?' Check rollback on '+failed.join(', '):' Previous fills restored.'));
+  }
+  const changed=done.map(e=>e.node.id);
+  for (const entry of done) touch(entry.node,refs);
+  if (done.length) refs.modified=true;
+  result.stills+=still?done.length:-done.length;
+  result.videos=result.pairs-result.stills;
+  return Object.assign(result,{changed:changed.length,ids:changed.slice(0,100),unverified:unverified.length,checkPlayback:unverified.slice(0,100)});
+}
+
+// A guide only selects the next real object. Native Slides animation settings
+// remain under the designer's control in the Animate sidebar.
+function revealParent(node) {
+  let slide=node;
+  while (slide && slide.type!=='SLIDE') {
+    assert(slide.type!=='INSTANCE' || slide===node,'Select the instance instead of a layer inside it');
+    assert(slide.visible!==false && !slide.locked,'A reveal target is hidden or locked');
+    slide=slide.parent;
+  }
+  assert(slide && slide!==node && !slide.locked && slide.visible!==false,'Select objects on a single visible slide');
+  return slide;
+}
+async function revealGuide(c,refs) {
+  assert(figma.editorType==='slides','Open a slide deck to prepare native animations');
+  const ids=c.ids===undefined?figma.currentPage.selection.map(n=>n.id):c.ids;
+  assert(Array.isArray(ids) && ids.length && ids.length<=100,'Choose 1–100 objects on one slide');
+  const steps=[],seen=new Set();
+  let slide;
+  for (const id of ids) {
+    const node=await lookup(id,refs),owner=revealParent(node);
+    assert(!slide || owner.id===slide.id,'Choose objects from the same slide');
+    assert(!seen.has(node.id),'Each object can appear once');
+    slide=owner;seen.add(node.id);
+    const bounds=node.absoluteBoundingBox || node;
+    steps.push(Object.assign(summary(node),{x:bounds.x,y:bounds.y}));
+  }
+  if (c.ids===undefined) steps.sort((a,b)=>a.y-b.y || a.x-b.x);
+  const guide={slide:summary(slide),steps,mode:'guided',requires:'Animate → Object animations'};
+  figma.ui.postMessage({type:'revealGuide',guide});
+  return guide;
+}
+async function selectReveal(c,refs) {
+  assert(figma.editorType==='slides','Open a slide deck');
+  const node=await lookup(c.id,refs),slide=revealParent(node);
+  assert(slide.id===c.slide,'That object moved. Prepare the guide again.');
+  if (figma.viewport.slidesView!=='single-slide' || figma.currentPage.focusedSlide!==slide) {
+    figma.viewport.slidesView='single-slide';
+    figma.currentPage.focusedSlide=slide;
+  }
+  figma.currentPage.selection=[node];
+  return summary(node);
+}
 function fileLink() {
   const key=meta().fileKey;
   assert(key && /^[\w-]+$/.test(key),'This file has no accessible key. Use Share in Figma.');
   const kind=({slides:'slides',figjam:'board',figma:'design'})[figma.editorType];
-  return {url:'https://www.figma.com/'+kind+'/'+key,share:'Open Share to change access.',trash:'In the file browser, open the file menu and choose Move to trash.'};
+  return {url:'https://www.figma.com/'+kind+'/'+key,share:'Open Share to change access.',trash:'Open the menu beside the file name, choose Trash and check the file name before confirming.'};
 }
 function touch(node,refs) {
   if (figma.editorType!=='slides' || !node || node.removed) return;
@@ -1515,6 +1644,9 @@ async function execute(c, refs) {
   if (c.op==='locate') return locate(c,refs);
   if (c.op==='version') return namedVersion(c);
   if (c.op==='fileLink') return fileLink();
+  if (c.op==='posterStatus' || c.op==='switchPosters') return deckPosters(c,refs);
+  if (c.op==='revealGuide') return revealGuide(c,refs);
+  if (c.op==='selectReveal') return selectReveal(c,refs);
   if (c.op==='build') return buildSteps(c,refs);
   assert(c && typeof c.op === 'string','Each command needs an op');
   if (c.op === 'script') return nativeScript(c,refs);
@@ -1639,7 +1771,7 @@ async function execute(c, refs) {
     return removed;
   } else if (c.op === 'focus') {
     if (node.type === 'PAGE') await figma.setCurrentPageAsync(node);
-    else if (node.type === 'SLIDE') {figma.viewport.slidesMode = 'single-slide'; figma.currentPage.focusedSlide = node;}
+    else if (node.type === 'SLIDE') {figma.viewport.slidesView = 'single-slide'; figma.currentPage.focusedSlide = node;}
     else figma.viewport.scrollAndZoomIntoView([node]);
   } else if (c.op === 'transition') {
     assert(node.type === 'SLIDE', 'Expected a slide ID');
@@ -1671,7 +1803,9 @@ async function batch(commands,context) {
       const value = await execute(command, refs);
       if (mutations.has(command.op) && value && value.id && command.op!=='script' && command.op!=='delete')
         touch(refs.nodes.get(value.id),refs);
-      if (['plan','apply','revert'].includes(command.op)) {
+      if (command.op==='switchPosters') {
+        for (const id of value.ids) if (!review.layers.some(n=>n.id===id)) review.layers.push({id,op:command.op});
+      } else if (['plan','apply','revert'].includes(command.op)) {
         if (!review.receipts.includes(value.id)) review.receipts.push(value.id);
       } else if (command.op!=='script' && mutations.has(command.op) && value && value.id && !review.layers.some(n=>n.id===value.id)) {
         review.layers.push({id:value.id,op:command.op});

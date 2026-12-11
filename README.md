@@ -2,6 +2,18 @@
 
 Edit Figma Design files, Slides decks and FigJam boards from Codex, Claude, or a local CLI on macOS. Open the bridge in up to 32 files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
 
+## Release 7.1
+
+**Switch a deck in one action.** Open **Slide tools** to check how many attached posters are showing. Choose **Show stills** for review or **Show videos** before presenting. The bridge skips hidden and locked branches, instances, and incomplete pairs. It preserves unrelated fills and reports playback settings that Figma cannot verify. Poster switching remains independent of play and pause.
+
+**Keep the slide count unchanged.** Select objects on a slide and choose **Use selected objects**, or send an ordered list through `revealGuide`. The panel selects each real layer in turn. Set its entrance in Figma’s **Animate → Object animations** sidebar. The existing `build` command still creates staged copies when you explicitly want that approach.
+
+**Also fixed** slide focus from grid view. File tools now explain how to change access and move the current file to trash from its title menu. The bridge leaves sharing and trash decisions in Figma.
+
+**Update** with `git pull` and `./Install.command`. Close and reopen the plugin in each file and start a fresh Codex or Claude chat.
+
+[Deck tools guide](COMMANDS.md#deck-tools) · [GitHub release](https://github.com/bomkino/figma-bridge/releases/tag/v7.1.0)
+
 ## Release 7.0
 
 **32 simultaneous files and 100 placements per call.** Use `pitchdog_media` with `items` to place or swap a batch in one undo step. Files stream to the panel one at a time. Still WebP, transparent images and hardlinked local files work without a separate conversion step. New unpositioned frames arrange themselves in a grid.

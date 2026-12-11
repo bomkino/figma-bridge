@@ -307,7 +307,19 @@ header {gap:8px;padding:1px 0 3px}
 #proof-grid img {width:100%;display:block}
 #file-tools .actions,#poster-tools .actions {display:flex;gap:8px}
 #file-tools .actions button,#poster-tools .actions button {flex:1}
-#file-tools p {color:var(--muted)}
+#file-tools p,#deck-tools p {color:var(--muted);overflow-wrap:anywhere}
+#deck-tools .actions,.deck-heading {display:flex;align-items:center;gap:8px}
+#deck-tools .actions button {flex:1}
+.deck-heading {justify-content:space-between}
+.deck-heading:not(:first-child) {border-top:1px solid var(--hairline);padding-top:14px;margin-top:4px}
+#scan-deck {min-height:28px;color:var(--good)}
+#guide-steps {background:var(--well);border-radius:12px;padding:12px}
+#guide-label {overflow-wrap:anywhere}
+#guide-progress {display:block;width:100%;height:6px;margin:10px 0 14px;accent-color:var(--good-dot)}
+#guide-stop {width:100%;min-height:28px;margin-top:8px}
+#guide-back:disabled {opacity:.5}
+#file-hint:empty {display:none}
+#panel[data-mini] .pup {cursor:pointer}
 #panel[data-mini] {height:52px;padding:7px 9px;display:block;overflow:hidden}
 #panel[data-mini] > :not(header),#panel[data-mini] .signature > span {display:none}
 #panel[data-mini] header {padding:0;gap:6px;height:38px;position:relative}
@@ -366,6 +378,28 @@ header {gap:8px;padding:1px 0 3px}
     <div class="actions"><button id="show-poster" data-pd-ui="action">Show still</button><button id="show-video" data-pd-ui="action">Show video</button></div>
     <button id="detach-poster" class="quiet" data-pd-ui="action">Remove still</button>
   </div></details>
+  <details id="deck-tools" hidden><summary data-pd-ui="label">Slide tools</summary>
+    <div class="drawer">
+      <div class="deck-heading"><span data-pd-ui="label">Deck posters</span><button class="quiet" id="scan-deck" data-pd-ui="action">Refresh</button></div>
+      <p id="deck-report" data-pd-ui="caption" role="status">Check the attached posters in this deck.</p>
+      <div class="actions" id="deck-actions" hidden>
+        <button id="deck-stills" data-pd-ui="action">Show stills</button>
+        <button id="deck-videos" data-pd-ui="action">Show videos</button>
+      </div>
+      <div class="deck-heading"><span data-pd-ui="label">Native reveals</span></div>
+      <p id="guide-info" data-pd-ui="caption" role="status">Select objects on one slide to walk through them in order. Set each animation in Figma’s Animate tab.</p>
+      <button id="guide-start" data-pd-ui="action">Use selected objects</button>
+      <div id="guide-steps" hidden>
+        <div id="guide-label" data-pd-ui="label"></div>
+        <progress id="guide-progress" value="0" max="1" aria-label="Reveal position"></progress>
+        <div class="actions">
+          <button id="guide-back" data-pd-ui="action">Back</button>
+          <button id="guide-next" class="primary" data-pd-ui="action">Select first</button>
+        </div>
+        <button id="guide-stop" class="quiet" data-pd-ui="action">Close guide</button>
+      </div>
+    </div>
+  </details>
   <details id="file-tools"><summary data-pd-ui="label">File tools</summary><div class="drawer">
     <label for="version-name" data-pd-ui="caption">Save to Figma version history</label>
     <div class="field"><input id="version-name" placeholder="Before media pass" maxlength="200" data-pd-ui="input"><button id="save-version" data-pd-ui="action">Save</button></div>
@@ -424,14 +458,18 @@ function fold(value) {
   mini=value;
   el('panel').toggleAttribute('data-mini',mini);
   const title=mini?'Expand bridge':'Collapse bridge';
-  el('fold').title=title;el('fold').setAttribute('aria-label',title);
+  el('fold').title=mini?title+' · '+meta.name:title;el('fold').setAttribute('aria-label',title);
   el('fold').setAttribute('aria-expanded',String(!mini));
   resizePanel();
 }
 el('fold').onclick=()=>fold(!mini);
+el('panel').onclick=event=>{if (mini && event.target.closest?.('.pup')) fold(false);};
 el('release').onclick=()=>post({type:'release'});
 el('file-recent').onclick=()=>post({type:'recentFiles'});
-el('file-help').onclick=()=>{el('file-recent').hidden=false;el('file-hint').textContent='Use Share in Figma to change access. To move this file to trash, open its menu in the file browser.';};
+el('file-help').onclick=()=>{
+  el('file-recent').hidden=false;
+  el('file-hint').textContent='To change access, open Share in Figma. To trash “'+meta.name+'”, use the menu beside its name and choose Trash. Confirm only after checking the file name. This affects every collaborator.';
+};
 el('file-link').onclick=async ()=>{
   const r=await canvas([{op:'fileLink'}]);
   el('file-hint').textContent=!r.ok?r.error:copyText(r.results[0].url,el('file-link'))?'File link copied. Existing permissions apply.':r.results[0].url;
@@ -496,6 +534,8 @@ function selectionText(selection) {
 function showMeta(value) {
   meta=value;
   el('release').textContent='GitHub v'+value.version;
+  el('status').title=value.name;
+  el('deck-tools').hidden=value.editor!=='slides';
   el('poster-tools').hidden=value.editor==='figjam' || !value.selection || value.selection.count!==1;
   el('file').textContent=value.name;
   el('file').title=value.name;
@@ -1080,9 +1120,76 @@ async function placeFile(file) {
   } catch (error) {message(String(error.message || error));}
   finally {el('media-pick').disabled=false;el('media-file').value='';}
 }
+let deckScan=null,scanning=false;
+async function refreshPosters(show) {
+  if (scanning) return;
+  scanning=true;
+  const status=el('deck-report');
+  for (const id of ['scan-deck','deck-stills','deck-videos']) el(id).disabled=true;
+  status.textContent=show?'Switching the deck and making proofs…':'Checking attached posters…';
+  try {
+    const cmd=show?{op:'switchPosters',show,expectCount:show==='videos'?deckScan.stills:deckScan.videos}:{op:'posterStatus'};
+    const reply=await canvas([cmd],{actor:'Designer'});
+    if (!reply.ok) throw Error(reply.error);
+    const s=deckScan=reply.results[0];
+    const notes=[s.pairs?s.stills+' showing stills · '+s.videos+' showing videos':'No attached posters found. Select a video and choose Video poster to attach a still.'];
+    if (s.broken) notes.push(s.broken+(s.broken===1?' changed pair needs review.':' changed pairs need review.'));
+    if (s.skipped) notes.push('Skipped '+s.skipped+' hidden, locked or instance branches.');
+    if (s.unverified) notes.push('Check playback on '+s.unverified+(s.unverified===1?' video':' videos')+' before presenting.');
+    if (reply.proofErrors) notes.push('Some proofs could not be rendered.');
+    status.textContent=notes.join(' ');
+    el('deck-actions').hidden=!s.pairs;
+    el('deck-stills').disabled=!s.videos;
+    el('deck-videos').disabled=!s.stills;
+  } catch(error) {
+    status.textContent=error.message;deckScan=null;el('deck-actions').hidden=true;
+  } finally {scanning=false;el('scan-deck').disabled=false;}
+}
+el('deck-tools').ontoggle=()=>{if (el('deck-tools').open) refreshPosters();};
+el('scan-deck').onclick=()=>refreshPosters();
+el('deck-stills').onclick=()=>refreshPosters('stills');
+el('deck-videos').onclick=()=>refreshPosters('videos');
+
+let revealPlan=null,revealAt=-1;
+function paintGuide() {
+  el('guide-start').hidden=!!revealPlan;
+  el('guide-steps').hidden=!revealPlan;
+  const info=el('guide-info');
+  if (!revealPlan) {
+    info.textContent='Select objects on one slide, then set each animation in Figma’s Animate tab.';return;
+  }
+  const steps=revealPlan.steps;
+  const current=steps[revealAt];
+  info.textContent=current?'In Animate, add an object animation to the selected layer. Set timing to On click, then continue.':'Ready on “'+revealPlan.slide.name+'”. Follow the steps to set up native animations without extra slides.';
+  el('guide-label').textContent=current?(revealAt+1)+' / '+steps.length+' · '+current.name:steps.length+(steps.length===1?' object · ':' objects · ')+steps[0].name+' first';
+  el('guide-progress').max=steps.length;el('guide-progress').value=revealAt+1;
+  el('guide-back').disabled=revealAt<=0;
+  el('guide-next').disabled=false;
+  el('guide-next').textContent=revealAt<0?'Select first':revealAt===steps.length-1?'Finish':'Select next';
+}
+function endGuide() {revealPlan=null;revealAt=-1;paintGuide();}
+async function stepGuide(index) {
+  const plan=revealPlan;
+  if (!plan || index<0) return;
+  if (index>=plan.steps.length) return endGuide();
+  el('guide-next').disabled=el('guide-back').disabled=true;
+  const reply=await canvas([{op:'selectReveal',slide:plan.slide.id,id:plan.steps[index].id}]);
+  if (revealPlan!==plan) return;
+  if (reply.ok) {revealAt=index;plan.steps[index].name=reply.results[0].name;}
+  paintGuide();
+  if (!reply.ok) el('guide-info').textContent=reply.error;
+}
+el('guide-start').onclick=async ()=>{
+  const r=await canvas([{op:'revealGuide'}]);
+  if (!r.ok) el('guide-info').textContent=r.error;
+};
+el('guide-back').onclick=()=>stepGuide(revealAt-1);
+el('guide-next').onclick=()=>stepGuide(revealAt+1);
+el('guide-stop').onclick=endGuide;
 async function setPoster(options,media={}) {
   const reply=await canvas([{op:'media',into:'$selection',...options}],{media,actor:'Designer'});
   if (!reply.ok) return message(reply.error);
+  if (el('deck-tools').open) void refreshPosters();
   const poster=reply.results[0].poster;
   message(poster?(poster.showing==='video'?'Video showing. Still attached.':'Still showing. Choose Show video before presenting.'):'Still removed.');
 }
@@ -1123,6 +1230,12 @@ window.onmessage=event=>{
   if (!event.data || !event.data.pluginMessage) return;
   if (event.source && event.source!==parent && event.source!==window.top && event.origin!=='https://www.figma.com' && event.origin!=='https://figma.com') return;
   const m=event.data.pluginMessage;
+  if (m.type==='revealGuide') {
+    if (mini) fold(false);
+    revealPlan=m.guide;revealAt=-1;paintGuide();
+    el('deck-tools').open=true;
+    el('guide-steps').scrollIntoView?.({block:'nearest'});
+  }
   if (m.type==='pick') {
     clearTimeout(pickTimer);pick=m.ticket;
     if (mini && pick.state==='waiting') fold(false);

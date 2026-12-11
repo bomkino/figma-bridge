@@ -7,7 +7,7 @@ export const instructions = [
   'Look before and after visual work with pitchdog_view. It returns the selection, or the IDs you pass, as images.',
   'Read with pitchdog_find (search with counts) and pitchdog_inspect (handoff with styles and tokens, design audits, catalogs of tokens, styles and fonts). Write with pitchdog_edit.',
   'For a change across many layers, use plan, review with inspectPlan, then apply. It writes nothing until applied and keeps a per-layer revert. Supported bulk changes: opacity, visible, name, fillColor, strokeColor, cornerRadius, fontSize, fillToken (bind to a color variable) and replaceText (keeps bold and italic runs).',
-  'Use pitchdog_media for local video, GIF or stills including WebP. Send items for up to 100 placements. Check playback.applied. Slide edits return PNG proof paths. Use locate to find a layer by position, version to save a named checkpoint before edits and build for staged slides. Read slide-production and production-batches in the guide.',
+  'Use pitchdog_media for local video, GIF or stills including WebP. Send items for up to 100 placements. Check playback.applied. Slide edits return PNG paths. Manage posters with posterStatus and switchPosters. Use locate to find a layer by position, version to save a named checkpoint before edits and revealGuide for native setup. Only use build for extra staged slides. See deck-tools and production-batches.',
   'Use `$selection` as an id or root for what the designer selected. Add `expect` to an update based on an earlier read. Each batch is one Figma undo step.',
   'pitchdog_guide with a topic returns exact command shapes. Ask the designer before applying a bulk edit you planned yourself.'
 ].join(' ');
