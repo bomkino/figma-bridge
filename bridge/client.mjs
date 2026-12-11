@@ -11,7 +11,7 @@ const guide = loadGuide(new URL('../COMMANDS.md',import.meta.url));
 const fileTarget={type:'string',description:'Optional with one open file. Otherwise a connection ID or its first 8 characters, name:Title, key:FILE_KEY, or a Figma file URL.'};
 const batchTool = {
   name:'pitchdog_edit',title:'Edit a Figma file',
-  description:'Run 1–100 commands in one open file as a single Figma undo step. Ops: context, read, children, query, create, update, move, clone, instance, setProperties, delete, svg, imageFill, select, focus, export, view, plan, inspectPlan, apply, revert, history, reveal, requestSelection, selectionStatus, slides, transition, fonts, script. For repeated changes use plan, then apply, then revert if needed. Use pitchdog_guide for shapes.',
+  description:'Run 1–100 commands in one open file as a single Figma undo step. Ops: version (save title before editing), locate (root,x,y,tolerance), build (staged reveal slides), fileLink, context, read, children, query, create, update, move, clone, instance, setProperties, delete, svg, imageFill, select, focus, export, view, plan, inspectPlan, apply, revert, history, reveal, requestSelection, selectionStatus, slides, transition, fonts, script. For repeated changes use plan, then apply, then revert if needed. Use pitchdog_guide for shapes.',
   inputSchema:{type:'object',properties:{file:fileTarget,commands:{type:'array',minItems:1,maxItems:100,items:{type:'object',properties:{op:{type:'string'}},required:['op'],additionalProperties:true}},requestId:{type:'string',description:'Optional unique batch key; reuse only for identical commands'}},required:['commands'],additionalProperties:false},
   annotations:{destructiveHint:true,idempotentHint:false,openWorldHint:false}
 };
@@ -106,7 +106,7 @@ const jobsTool={name:'pitchdog_jobs',title:'Jobs and history',description:'List 
   annotations:{destructiveHint:false,openWorldHint:false}};
 tools.push(jobsTool);
 const mediaTool={name:'pitchdog_media',title:'Place video and GIFs',
-  description:'The one call for motion media. Give a local MP4, MOV, WebM, GIF, PNG or JPEG path. With into (a frame, shape, slide, section or "selection") it fills that layer: frames and slides get a media layer that stretches with them, at the back, with the corner radius kept. A layer that already holds video or an image is swapped in place with its settings kept. Without into it makes a new frame sized to the clip (in Slides, it fills the open slide). New video autoplays, loops and is muted unless you say otherwise. Omit path to adjust the media in into. Pass list with a folder to pick a file first. Returns the layer, its size, playback state and a view.',
+  description:'Place or swap a video, GIF, PNG, JPEG or still WebP. Supply a local path and optional into layer or slide ID. Omit path to adjust. Use items for 1–100 placements in a single undo step. Poster is an alternate image fill, showPoster switches it. Inspect playback.applied before assuming mute, autoplay or loop. Slides batches include local PNG proof paths.',
   inputSchema:{type:'object',additionalProperties:false,properties:{
     file:fileTarget,
     path:{type:'string',description:'Local media file, up to 100 MB. Omit to adjust the media already in into.'},
@@ -128,6 +128,12 @@ const mediaTool={name:'pitchdog_media',title:'Place video and GIFs',
     view:{type:'boolean',description:'Return an image of the result. Default true.'},
     actor:actorLabel
   }},annotations:{destructiveHint:false,openWorldHint:false}};
+const mediaOptions=mediaTool.inputSchema.properties;
+mediaOptions.poster={type:['string','null'],description:'Local PNG, JPEG or WebP poster path. Pass null to detach.'};
+mediaOptions.showPoster={type:'boolean',description:'Show the attached still instead of the video. False restores video.'};
+const {file:ignoredTarget,list:ignoredList,actor:ignoredActor,view:ignoredView,...placement}=mediaOptions;
+mediaOptions.items={type:'array',minItems:1,maxItems:100,items:{type:'object',additionalProperties:false,properties:placement},description:'Placements in order. Give each a destination or use mode frame.'};
+mediaOptions.requestId={type:'string',description:'Stable ID for retrying the same batch without repeating edits.'};
 tools.push(mediaTool);
 function hashFile(path) {
   return new Promise((ok,fail)=>{
@@ -135,29 +141,54 @@ function hashFile(path) {
     fs.createReadStream(path).on('data',c=>hash.update(c)).on('error',fail).on('end',()=>ok(hash.digest('hex')));
   });
 }
-const mediaKeys=['mode','fit','focus','crop','matchAspect','width','x','y','name','autoplay','loop','muted','onClick','rotation','opacity','tileScale','filters','front'];
+const mediaKeys=['mode','fit','focus','crop','matchAspect','width','x','y','name','autoplay','loop','muted','onClick','rotation','opacity','tileScale','filters','front','showPoster'];
 async function media(args={}) {
   if (args.list) {const folder=resolve(args.list);return {folder,media:listMedia(folder)};}
-  const command={op:'media',as:'m'};
-  for (const key of mediaKeys) if (args[key]!==undefined) command[key]=args[key];
-  if (args.into!==undefined) command.into=['selection','$selection'].includes(args.into)?'$selection':args.into;
-  let label='Adjust media';
-  if (args.path) {
-    const path=resolve(args.path);
-    const info=probeFile(path);
-    if (info.bytes>mediaLimit) throw Error('Media exceeds 100 MB, the Figma limit. Export a smaller file.');
-    const sha=await hashFile(path);
-    if (!(await uploadMedia(path,sha,0)).present) await uploadMedia(path,sha,info.bytes);
-    const name=basename(path,extname(path));
-    command.media=sha;command.source={width:info.width,height:info.height,duration:info.duration,name};
-    label='Place '+name;
-  } else if (!args.into) throw Error('Pass path to place media, list to browse a folder, or into to adjust placed media.');
-  const commands=[command];
-  if (args.view!==false) commands.push({op:'view',ids:['@m'],maxSize:768});
-  const reply=await agent('/run',{file:args.file,actor:args.actor || peerName,label,commands});
-  if (!reply.ok) return reply;
+  const items=args.items===undefined?[args]:args.items;
+  if (!Array.isArray(items) || !items.length || items.length>100) throw Error('Use 1–100 placements per batch');
+  const files=new Map();
+  function describe(name,poster=false) {
+    const path=resolve(name);
+    if (!files.has(path)) files.set(path,{path,info:probeFile(path)});
+    const entry=files.get(path);
+    if (entry.info.bytes>mediaLimit) throw Error('Media exceeds 100 MB, the Figma limit. Export a smaller file.');
+    if (poster && (entry.info.kind!=='image' || entry.info.format==='gif')) throw Error('Choose a PNG, JPEG or WebP poster');
+    return entry;
+  }
+  const prepared=items.map(item=>{
+    if (!item || (!item.path && !item.into)) throw Error('Pass path to place media, list to browse or into to adjust.');
+    if (items.length>1 && !item.into && item.mode!=='frame') throw Error('Give each placement a destination or use mode frame.');
+    return {item,clip:item.path?describe(item.path):null,still:item.poster!=null?describe(item.poster,true):null};
+  });
+  if ([...files.values()].reduce((sum,f)=>sum+f.info.bytes,0)>1024**3) throw Error('Split this batch into groups of at most 1 GiB.');
+  const queue=[...files.values()];
+  async function upload() {
+    while (queue.length) {
+      const f=queue.shift();
+      f.sha=await hashFile(f.path);
+      if (!(await uploadMedia(f.path,f.sha,0)).present) await uploadMedia(f.path,f.sha,f.info.bytes);
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(queue.length,4)},upload));
+  const commands=prepared.map(({item,clip,still},i)=>{
+    const c={op:'media',as:'m'+i};
+    for (const key of mediaKeys) if (item[key]!==undefined) c[key]=item[key];
+    if (item.into!==undefined) c.into=['selection','$selection'].includes(item.into)?'$selection':item.into;
+    if (clip) {
+      const {width,height,duration,format}=clip.info;
+      c.media=clip.sha;c.source={width,height,duration,format,name:basename(clip.path,extname(clip.path))};
+    }
+    if (item.poster!==undefined) c.poster=still?still.sha:null;
+    return c;
+  });
+  const label=args.items?'Place '+items.length+' media files':commands[0].source?'Place '+commands[0].source.name:'Adjust media';
+  if (!args.items && args.view!==false) commands.push({op:'view',ids:['@m0'],maxSize:768});
+  const reply=await agent('/run',{file:args.file,requestId:args.requestId,actor:args.actor || peerName,label,commands});
+  if (!reply.ok || args.items) return reply;
   const out=reply.results[0];
   if (reply.results[1]) out.view=reply.results[1].views;
+  if (reply.proofs) out.proofs=reply.proofs;
+  if (reply.proofErrors) out.proofErrors=reply.proofErrors;
   return out;
 }
 async function manage({action,file,id,search,offset}) {
@@ -265,7 +296,7 @@ Edit        run FILE [JSON | @batch.json | -] [REQUEST_ID] · submit FILE @batch
             asset PATH
 Media       media FILE PATH [--into ID|selection] [--fit cover|contain|crop|tile] [--focus top]
                   [--no-loop] [--no-autoplay] [--sound] [--click play-pause] [--aspect] [--width N]
-            media FILE --into ID [options]  (adjust placed media) · media list FOLDER
+            media FILE --batch items.json [--id ID]\n            media FILE --into ID [--poster PNG] [--show-poster|--show-video]  (adjust placed media) · media list FOLDER
 Jobs        jobs [FILE] · history [FILE] [SEARCH] · job ID · cancel ID · pause FILE · resume FILE
 Reference   guide [TOPIC | all]
 Agents      stdio  (Model Context Protocol server for Codex and Claude)`;
@@ -336,7 +367,13 @@ try {
       if (input && !input.startsWith('--')) args.path=input; else if (input) rest.unshift(input);
       for (let i=0;i<rest.length;i++) {
         const flag=rest[i], next=()=>{const v=rest[++i];if (v===undefined) throw Error('Missing value for '+flag);return v;};
-        if (flag==='--into') args.into=next();
+        if (flag==='--batch') args.items=JSON.parse(fs.readFileSync(next(),'utf8'));
+        else if (flag==='--poster') args.poster=next();
+        else if (flag==='--show-poster') args.showPoster=true;
+        else if (flag==='--show-video') args.showPoster=false;
+        else if (flag==='--remove-poster') args.poster=null;
+        else if (flag==='--id') args.requestId=next();
+        else if (flag==='--into') args.into=next();
         else if (flag==='--fit') args.fit=next();
         else if (flag==='--focus') args.focus=next();
         else if (flag==='--mode') args.mode=next();

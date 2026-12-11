@@ -21,3 +21,26 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: node --test test/verify.mjs
       - run: python3 -m py_compile bridge/install.py test/legacy-baseline.py
+
+  release-v7:
+    needs: integration
+    if: >-
+      github.repository == 'bomkino/figma-bridge' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.head_commit.message == 'Release v7.0.0: batch media, slide proofs and the mini panel'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the tested v7 commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(node bridge/client.mjs version)" = 7.0.0
+          gh release create v7.0.0 --target "$GITHUB_SHA" --latest \
+            --title "v7.0.0: batch media, slide proofs and the mini panel" \
+            --notes-file RELEASES/v7.0.0.md

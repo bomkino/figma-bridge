@@ -1,10 +1,10 @@
 // Reads what an agent needs to frame motion media from the file itself: kind, format, size and duration.
-// No ffmpeg. MP4 and MOV boxes, WebM EBML, and GIF, PNG and JPEG headers. Large files are read by seeking.
+// No ffmpeg. MP4 and MOV boxes, WebM EBML, and GIF, WebP, PNG and JPEG headers. Large files are read by seeking.
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const mediaLimit = 100 * 1024 * 1024;
-export const mediaExtensions = new Set(['.mp4', '.m4v', '.mov', '.webm', '.gif', '.png', '.jpg', '.jpeg']);
+export const mediaExtensions = new Set(['.mp4', '.m4v', '.mov', '.webm', '.gif', '.png', '.jpg', '.jpeg', '.webp']);
 
 function bufferReader(buf) {
   return {size:buf.length, read:(at, length) => buf.subarray(at, Math.min(buf.length, at + length))};
@@ -135,6 +135,21 @@ function probeReader(reader) {
     throw Error('This MP4 or MOV has no movie header. Re-export it with fast start or from your editor.');
   }
   if (head.readUInt32BE(0) === 0x1A45DFA3) return webm(reader);
+  if (head.toString('ascii',0,4)==='RIFF' && head.toString('ascii',8,12)==='WEBP') {
+    const data=reader.read(20,10), type=head.toString('ascii',12,16);
+    let width,height;
+    if (type==='VP8X' && data.length===10) {
+      if (data[0]&2) throw Error('Animated WebP needs conversion to GIF or video first.');
+      width=1+data.readUIntLE(4,3);height=1+data.readUIntLE(7,3);
+    } else if (type==='VP8L' && data.length>=5 && data[0]===47) {
+      const dims=data.readUInt32LE(1);
+      width=1+(dims&16383);height=1+((dims>>>14)&16383);
+    } else if (type==='VP8 ' && data.length===10 && data.readUIntLE(3,3)===0x2a019d) {
+      width=data.readUInt16LE(6)&16383;height=data.readUInt16LE(8)&16383;
+    }
+    if (!width || !height) throw Error('Invalid or truncated WebP image');
+    return {kind:'image',format:'webp',width,height};
+  }
   if (head.toString('latin1', 0, 6) === 'GIF87a' || head.toString('latin1', 0, 6) === 'GIF89a')
     return {kind:'image', format:'gif', width:head.readUInt16LE(6), height:head.readUInt16LE(8)};
   if (head.readUInt32BE(0) === 0x89504E47) {
@@ -149,13 +164,14 @@ export function probeMedia(bytes) {
   return probeReader(bufferReader(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)));
 }
 export function probeFile(file) {
+  if (!fs.statSync(file).isFile()) throw Error('Choose a regular media file');
   const fd = fs.openSync(file, 'r');
   try {return {...probeReader(fileReader(fd, fs.fstatSync(fd).size)), bytes:fs.fstatSync(fd).size};}
   finally {fs.closeSync(fd);}
 }
 
 // The picker for agents: every placeable file in a folder, with what it takes to choose one.
-export function listMedia(folder, limit = 200) {
+export function listMedia(folder, limit = 1000) {
   const items = [];
   for (const entry of fs.readdirSync(folder, {withFileTypes:true}).sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile() || entry.name.startsWith('.') || !mediaExtensions.has(path.extname(entry.name).toLowerCase())) continue;

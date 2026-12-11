@@ -1,10 +1,22 @@
 # pitch.dog bridge
 
-Edit Figma Design files, Slides decks and FigJam boards from Codex, Claude, or a local CLI on macOS. Open the bridge in up to six files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
+Edit Figma Design files, Slides decks and FigJam boards from Codex, Claude, or a local CLI on macOS. Open the bridge in up to 32 files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
+
+## Release 7.0
+
+**32 simultaneous files and 100 placements per call.** Use `pitchdog_media` with `items` to place or swap a batch in one undo step. Files stream to the panel one at a time. Still WebP, transparent images and hardlinked local files work without a separate conversion step. New unpositioned frames arrange themselves in a grid.
+
+**Review every slide.** Find layers by position with `locate`, save a named version before edits with `version`, and get a local PNG proof for each affected slide. The panel has a live mini view, a GitHub version link, file tools and a poster picker.
+
+**What Figma controls.** Swaps capture playback settings before replacing a fill and report what the editor confirms. Check `playback.applied` before presenting. Posters switch between video and still on the same layer. They do not automatically follow pause. Optional builds create extra slides with Smart Animate. Sharing permissions and moving files to trash still require Figma.
+
+**Upgrade** with `git pull` and `./Install.command`, then reopen the bridge in each file. Start a fresh Codex or Claude conversation to load the new tool options. Video placement requires a paid Figma plan.
+
+[Batch examples](COMMANDS.md#production-batches) · [Slide workflows and limits](COMMANDS.md#slide-production) · [GitHub release](https://github.com/bomkino/figma-bridge/releases/tag/v7.0.0)
 
 ## Release 6.0
 
-**Motion media in one call.** `pitchdog_media` takes a local MP4, MOV, WebM or GIF and places it into a frame, a shape, a slide, or a new frame sized to the clip. The media is framed and stretches with its frame, and it plays, loops and is muted by default. Placing again into the same layer swaps it in place. The same call changes fit, focus, crop, filters, playback and click-to-play. The panel has a **Place video or GIF** picker that also takes a dropped file. Files up to 100 MB stream to Figma as raw bytes. [Motion media guide](COMMANDS.md#motion-media)
+**Motion media in one call.** `pitchdog_media` takes a local MP4, MOV, WebM or GIF and places it into a frame, a shape, a slide, or a new frame sized to the clip. The media is framed and stretches with its frame, and it requests autoplay, looping and mute where supported. Placing again into the same layer swaps it in place. The same call changes fit, focus, crop, filters, playback and click-to-play. The panel has a **Place video or GIF** picker that also takes a dropped file. Files up to 100 MB stream to Figma as raw bytes. [Motion media guide](COMMANDS.md#motion-media)
 
 To upgrade, update the checkout, run `./Install.command`, then reopen the plugin in each open file. Start a fresh agent session to load `pitchdog_media`. Placing video needs a paid Figma plan.
 
@@ -63,11 +75,11 @@ The source runs directly from the checkout and uses Node.js built-ins. The Figma
 node --test test/verify.mjs
 ```
 
-The integration suite starts an isolated local service and runs the production plugin scripts against simulated Design and Slides editors. It covers pairing, six concurrent files, queued writes, conflict detection, retry behavior, clipboard editing, and every v5 feature against a richer simulated canvas. `node test/live-v5.mjs` checks v5 in a real scratch Design file and removes what it made. The benchmark guide documents a live Design run and identifies which Slides checks used a simulator. [Benchmarks and methodology](SCORECARD.md)
+The integration suite starts an isolated local service and runs the production plugin scripts against simulated Design and Slides editors. It covers pairing, 32 concurrent files, queued writes, conflict detection, retry behavior, clipboard editing, and every v5 feature against a richer simulated canvas. `node test/live-v5.mjs` checks v5 in a real scratch Design file and removes what it made. The benchmark guide documents a live Design run and identifies which Slides checks used a simulator. [Benchmarks and methodology](SCORECARD.md)
 
 ## Jobs and history
 
-Pause one file from its panel while the other five continue. Open **Job history** to see who requested an edit, what it did, when it ran, and how it ended. Search by agent or task, cancel queued work, or copy a job ID for your agent. The timeline keeps up to seven days of activity, and exact results are available for 15 minutes. Select **Review edit** in a bulk job to open its receipt and revert individual layers.
+Pause one file from its panel while the other files continue. Open **Job history** to see who requested an edit, what it did, when it ran, and how it ended. Search by agent or task, cancel queued work, or copy a job ID for your agent. The timeline keeps up to seven days of activity, and exact results are available for 15 minutes. Select **Review edit** in a bulk job to open its receipt and revert individual layers.
 
 For a long edit, ask Codex or Claude to submit it as a detached job and give it a short task title. You can close the chat and retrieve the result later. If you get stuck connecting, run `~/.local/bin/pitchdog doctor` or ask an agent to diagnose the connection. It identifies pairing, paused files, outdated panels and canvases that did not answer.
 

@@ -8,7 +8,7 @@ export const stateDir = process.env.PITCHDOG_STATE || join(homedir(), 'Library',
 export const socketPath = join(stateDir, 'agent.sock');
 export const port = Number(process.env.PITCHDOG_PORT || 47831);
 export const maxBytes = 12 * 1024 * 1024;
-export const version = '6.0.0';
+export const version = '7.0.0';
 // Feature gates compare versions. An exact match would lock newer panels out of older features.
 export function atLeast(actual, wanted) {
   const parse = v => String(v || '0').split('.').map(n => parseInt(n, 10) || 0);
@@ -43,7 +43,7 @@ function request(path, data = {}, raw) {
     else req.end(JSON.stringify(data));
   });
 }
-export const reads=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export','audit','catalog','handoff','changes','selectionStatus','view']);
+export const reads=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export','audit','catalog','handoff','changes','selectionStatus','view','locate','fileLink']);
 
 // A lost transport can hide a completed edit. Reattach by ID without submitting the commands again.
 export async function agent(path,data={}) {

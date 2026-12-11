@@ -62,7 +62,7 @@ test('media probe reads size and duration from MP4, MOV, WebM, GIF, PNG and JPEG
   fs.rmSync(dir,{recursive:true});
 });
 
-function sandbox({editorType='figma',playback=true,paid=true}={}) {
+export function sandbox({editorType='figma',playback=true,paid=true}={}) {
   const mixed=Symbol('mixed'), nodes=new Map(), listeners=new Map();
   let next=0, messages=[], api;
   function make(type,parent) {
@@ -109,7 +109,7 @@ function sandbox({editorType='figma',playback=true,paid=true}={}) {
     return JSON.parse(JSON.stringify(messages.find(m=>m.type==='result' && m.request===request).result));
   }
   async function run(commands,media) {const r=await raw(commands,media);assert.ok(r.ok,r.error);return r.results;}
-  return {open,raw,run,make,page,nodes,videos};
+  return {open,raw,run,make,page,nodes,videos,get api(){return api;}};
 }
 const sha=c=>c.repeat(64);
 

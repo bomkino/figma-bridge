@@ -20,7 +20,7 @@ const writable = new Set((
 const readable = new Set(Array.from(writable).concat(['id','type','width','height','absoluteBoundingBox','absoluteTransform','componentProperties','textStyleId','fillStyleId','strokeStyleId','effectStyleId']));
 function assert(condition, message) { if (!condition) throw Error(message); }
 function summary(n) { return {id:n.id, type:n.type, name:n.name}; }
-const version='6.0.0';
+const version='7.0.0';
 function meta() { let fileKey=null;try {fileKey=figma.fileKey || null;} catch {}
   return {name:figma.root.name, editor:figma.editorType, page:figma.currentPage.name,version,fileKey}; }
 // The helper learns the live selection, so an agent knows what the designer means by "this".
@@ -1022,7 +1022,7 @@ async function finishEdit(c,refs) {
     validateTargets(p,forward,targets);
     if (p.property==='replaceText') for (const e of targets) checkText(e.node,forward?e.after:e.before,e,p.change);
     for (const e of targets) {
-      touched.push(e);
+      touch(e.node,refs);touched.push(e);
       writeValue(e.node,p.property,forward?e.after:e.before,e,p.change);
       const actual=propertyValue(e.node,p.property);
       assert(equivalent(p.property,actual,forward?e.after:e.before),'Figma normalized '+e.id+' to a different value');
@@ -1093,8 +1093,9 @@ function stageAssets(incoming,required) {
   const pinned=new Set(required || []);
   for (const id of Object.keys(incoming || {})) {
     if (!pinned.has(id) || assetCache.has(id)) continue;
-    const bytes=figma.base64Decode(incoming[id]);
-    assetCache.set(id,{bytes});assetBytes+=bytes.length;
+    const value=incoming[id],bytes=figma.base64Decode(typeof value==='string'?value:value.original);
+    const image=typeof value==='string'?null:figma.createImage(value.png);
+    assetCache.set(id,{bytes,image});assetBytes+=bytes.length;
   }
   for (const id of pinned) {
     const item=assetCache.get(id);
@@ -1126,7 +1127,7 @@ function sniffKind(bytes) {
 }
 async function mediaSource(c,refs) {
   let known=mediaHashes.get(c.media);
-  if (known) return known;
+  if (known) {mediaHashes.delete(c.media);mediaHashes.set(c.media,known);return known;}
   const bytes=refs.media && refs.media[c.media];
   assert(bytes && bytes.length,'Media bytes were not staged. Retry the command.');
   const kind=sniffKind(bytes);
@@ -1154,13 +1155,16 @@ function cropFor(node,source,focus,rotation) {
   return [[w,0,(1-w)*point[0]],[0,h,(1-h)*point[1]]];
 }
 function buildPaint(c,old,known,node,source) {
-  const paint=old && old.type===(known?known.kind==='video'?'VIDEO':'IMAGE':old.type) ? JSON.parse(JSON.stringify(old)) : {};
+  const paint=old ? JSON.parse(JSON.stringify(old)) : {};
+  const transform=paint.videoTransform || paint.imageTransform;
+  delete paint.videoTransform;delete paint.imageTransform;
   if (known) {
     paint.type=known.kind==='video'?'VIDEO':'IMAGE';
     delete paint.videoHash;delete paint.imageHash;
     paint[known.kind==='video'?'videoHash':'imageHash']=known.hash;
   }
   const transformKey=paint.type==='VIDEO'?'videoTransform':'imageTransform';
+  if (transform) paint[transformKey]=transform;
   if (c.fit!==undefined) {
     assert(fits[c.fit],'fit is cover, contain, crop or tile');
     paint.scaleMode=fits[c.fit];
@@ -1253,10 +1257,12 @@ async function placeMedia(c,refs) {
   if (target && target.type==='TEXT') throw Error('Text cannot hold video. Pass a frame, shape, slide or section as into.');
   if (target) assert(target.type!=='PAGE' && target.type!=='DOCUMENT','into takes a layer, not a page');
   const known=c.media?await mediaSource(c,refs):null;
-  let holder, placed;
+  const poster=c.poster ? await mediaSource({media:c.poster},refs) : null;
+  assert(!poster || poster.kind==='image','Poster must be a still image');
+  let holder, placed, posterInfo, prior={}, previousVideo=false;
   if (!known) {
     assert(target,'Pass media to place, or into with the layer whose media to adjust');
-    holder=mediaPaint(target)>=0?target:('children' in target ? target.children.find(n=>mediaPaint(n)>=0) : null);
+    holder=mediaPaint(target)>=0?target:('children' in target ? target.children.find(n=>n.getPluginData && n.getPluginData('pitchdogMedia')==='1' && mediaPaint(n)>=0) || target.children.find(n=>mediaPaint(n)>=0) : null);
     assert(holder,'No video or image in this layer to adjust. Pass media to place one.');
     placed='adjusted';
   } else if (!target || mode==='frame') {
@@ -1266,7 +1272,15 @@ async function placeMedia(c,refs) {
     holder.resize(Math.round(wide),Math.max(1,Math.round(wide*h0/w0)));
     if (target && 'appendChild' in target) target.appendChild(holder);
     if (Number.isFinite(c.x) && Number.isFinite(c.y)) {holder.x=c.x;holder.y=c.y;}
-    else if (!target) {const center=figma.viewport.center;holder.x=Math.round(center.x-holder.width/2);holder.y=Math.round(center.y-holder.height/2);}
+    else if (!target) {
+      const center=figma.viewport.center;
+      if (refs.grid) {
+        const g=refs.grid;
+        if (g.column===g.columns) {g.y+=g.height+48;g.x=0;g.height=0;g.column=0;}
+        holder.x=Math.round(center.x+g.x);holder.y=Math.round(center.y+g.y);
+        g.column++;g.x+=holder.width+48;g.height=Math.max(g.height,holder.height);
+      } else {holder.x=Math.round(center.x-holder.width/2);holder.y=Math.round(center.y-holder.height/2);}
+    }
     holder.fills=[];holder.clipsContent=true;
     placed='frame';
   } else if (mode==='swap' || (mode==='auto' && mediaPaint(target)>=0)) {
@@ -1301,11 +1315,37 @@ async function placeMedia(c,refs) {
     }
     const index=mediaPaint(holder), fills=index>=0 || placed==='fill' ? (holder.fills===figma.mixed?[]:holder.fills.slice()) : [];
     const old=index>=0?fills[index]:null;
+    previousVideo=!!old && old.type==='VIDEO';
+    if (previousVideo) {
+      // Figma may reset the player's flags as soon as fills is assigned.
+      try {prior=JSON.parse(holder.getPluginData('pitchdogPlayback') || '{}');} catch {}
+      try {
+        const live=holder.playbackSettings;
+        if (live) for (const k of ['autoplay','muted','loop']) if (typeof live[k]==='boolean') prior[k]=live[k];
+      } catch {}
+    }
     const paint=buildPaint(c,old,known,holder,source.width?source:holder.getPluginData && holder.getPluginData('pitchdogSource')?JSON.parse(holder.getPluginData('pitchdogSource')):source);
     if (index>=0) fills[index]=paint;
     else if (placed==='fill' && c.replaceFills===false) fills.push(paint);
     else fills.splice(0,fills.length,paint);
-    holder.fills=fills;
+    // Keep the still as an alternate fill on this layer. Never obscure playback
+    // unless the caller explicitly chooses the still.
+    const saved=holder.getPluginData && holder.getPluginData('pitchdogPoster');
+    const slot=index>=0?index:Math.max(0,fills.length-1);
+    const existing=saved && fills[slot+1] && fills[slot+1].imageHash===saved ? fills[slot+1] : null;
+    assert((!poster && c.showPoster===undefined) || paint.type==='VIDEO','A poster needs a video');
+    const posterHash=paint.type==='VIDEO' && c.poster!==null && (poster?poster.hash:existing && saved);
+    assert(c.showPoster!==true || posterHash,'Attach a poster first');
+    if (existing) fills.splice(slot+1,1);
+    if (posterHash) {
+      const show=c.showPoster===undefined ? !!(existing && existing.visible!==false) : !!c.showPoster;
+      const still=buildPaint({},paint,{kind:'image',hash:posterHash},holder,{});
+      still.visible=show;paint.visible=!show;
+      fills.splice(slot+1,0,still);
+      posterInfo={mode:'alternate-fill',showing:show?'poster':'video'};
+    } else if (existing) paint.visible=true;
+    if (JSON.stringify(fills)!==JSON.stringify(holder.fills)) holder.fills=fills;
+    if ((saved || posterHash) && holder.setPluginData) holder.setPluginData('pitchdogPoster',posterHash || '');
     if (known && holder.setPluginData) holder.setPluginData('pitchdogSource',JSON.stringify(source));
     if (c.name!==undefined || placed==='frame' || placed==='layer') holder.name=String(c.name || source.name || (known && known.kind==='image'?'Image':'Video')).slice(0,200);
   } catch (error) {
@@ -1315,14 +1355,17 @@ async function placeMedia(c,refs) {
   refs.nodes.set(holder.id,holder);
   const isVideo=holder.fills!==figma.mixed && holder.fills.some(p=>p.type==='VIDEO');
   // New motion behaves like motion on the web: it plays, loops and stays silent unless asked otherwise.
-  const fresh=placed==='frame' || placed==='layer' || placed==='fill', pick=(v)=>v===undefined && fresh?true:v;
-  const playback=isVideo?setPlayback(holder,{autoplay:pick(c.autoplay),loop:pick(c.loop),muted:pick(c.muted)}):undefined;
+  const desired=previousVideo?prior:{autoplay:true,loop:true,muted:true};
+  for (const key of ['autoplay','loop','muted']) if (c[key]!==undefined) desired[key]=!!c[key];
+  const playback=isVideo?setPlayback(holder,desired) || {applied:false,note:'Playback flags unavailable. Verify in Prototype → Video.'}:undefined;
+  if (isVideo && holder.setPluginData) holder.setPluginData('pitchdogPlayback',JSON.stringify(desired));
   const click=isVideo && c.onClick!==undefined?await setClick(holder,c.onClick):undefined;
   if (c.reveal) {figma.currentPage.selection=[holder];figma.viewport.scrollAndZoomIntoView([holder]);}
   const paint=holder.fills.find(p=>p.type==='VIDEO' || p.type==='IMAGE');
   const out=Object.assign(summary(holder),{placed,kind:paint.type==='VIDEO'?'video':'image',fit:Object.keys(fits).find(k=>fits[k]===paint.scaleMode),bounds:boundsOf(holder)});
   if (holder.parent) out.parent=summary(holder.parent);
   if (Object.keys(source).length) out.media=source;
+  if (posterInfo) out.poster=posterInfo;
   if (playback) out.playback=playback;
   if (click) out.click=click;
   for (const key of ['rotation','opacity','filters','scalingFactor']) if (paint[key]!==undefined) out[key]=paint[key];
@@ -1342,7 +1385,7 @@ function scriptText(bytes) {
   for (let i=0;i<bytes.length;i+=4096) parts.push(String.fromCharCode.apply(null,bytes.subarray(i,i+4096)));
   return decodeURIComponent(parts.join('').replace(/[\x80-\xff%]/g,c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0')));
 }
-async function nativeScript(c) {
+async function nativeScript(c,refs) {
   const src=nativeAsset(c.source);
   assert(src.bytes.length<=512*1024,'Script exceeds 512 KiB');
   if (!src.run) {
@@ -1354,17 +1397,127 @@ async function nativeScript(c) {
   }
   const files=c.attachments || {};
   function attachment(name) {assert(Object.prototype.hasOwnProperty.call(files,name),'Unknown attachment '+name);return files[name];}
-  const bridge={names:Object.keys(files),file:name=>nativeAsset(attachment(name)).bytes.slice(),image:name=>nativeImage(attachment(name))};
-  const result=await src.run(figma,bridge,c.args===undefined?null:c.args);
+  const bridge={touch:node=>touch(node,refs),names:Object.keys(files),file:name=>nativeAsset(attachment(name)).bytes.slice(),image:name=>nativeImage(attachment(name))};
+  const page=figma.currentPage,observe=figma.editorType==='slides' && page.on && page.off;
+  const changed=event=>{for (const change of event.nodeChanges) if (change.node && !change.node.removed) touch(change.node,refs);};
+  let result;
+  let watching=false;
+  if (observe) try {page.on('nodechange',changed);watching=true;} catch { /* bridge.touch() remains available. */ }
+  try {
+    result=await src.run(figma,bridge,c.args===undefined?null:c.args);
+    if (watching && typeof setTimeout==='function') await new Promise(done=>setTimeout(done,0));
+  } finally {if (watching) page.off('nodechange',changed);}
   if (result===undefined) return null;
   const plain=JSON.stringify(result);
   assert(plain && plain.length<10000000,'Script returned too much data or a non-JSON value');
   return JSON.parse(plain);
 }
 
+// Position is the top-left of the visual bounds, relative to the slide unless
+// space is "page". A tie is never silently resolved by document order.
+async function locate(c,refs) {
+  const root=c.root ? await lookup(c.root,refs) : figma.currentPage.focusedSlide || figma.currentPage;
+  assert('children' in root && Number.isFinite(c.x) && Number.isFinite(c.y),'locate needs a container and numeric x and y');
+  const where=c.where || {}, tolerance=c.tolerance===undefined?128:c.tolerance;
+  checkFilter(where);
+  assert(Number.isFinite(tolerance) && tolerance>=0 && tolerance<=4096,'tolerance is 0–4096 px');
+  assert(!c.space || c.space==='page' || c.space==='local','space is page or local');
+  const base=c.space==='page' || root.type==='PAGE'?{x:0,y:0}:root.absoluteBoundingBox;
+  assert(base,'Root has no visible bounds');
+  const found=[],stack=root.children.slice();
+  while (stack.length) {
+    const n=stack.pop();
+    if (n.visible===false) continue;
+    if (n.children && c.deep!==false) for (const child of n.children) stack.push(child);
+    if (!matches(n,where)) continue;
+    const b=n.absoluteBoundingBox;
+    if (!b) continue;
+    const x=b.x-base.x,y=b.y-base.y,dx=x-c.x,dy=y-c.y;
+    const distance=Math.sqrt(dx*dx+dy*dy);
+    if (distance>tolerance) continue;
+    const score=distance+(Number.isFinite(c.width)?Math.abs(c.width-b.width):0)+(Number.isFinite(c.height)?Math.abs(c.height-b.height):0);
+    found.push(Object.assign(summary(n),{x,y,width:b.width,height:b.height,dx,dy,distance,score}));
+  }
+  found.sort((a,b)=>a.score-b.score);
+  const out={root:root.id,count:found.length,matches:found.slice(0,integer(c.limit,5,1,100))};
+  if (found.length && (found.length===1 || found[1].score-found[0].score>0.5)) out.id=found[0].id;
+  else if (found.length) out.ambiguous=true;
+  return out;
+}
+async function namedVersion(c) {
+  assert(typeof c.title==='string' && c.title.trim() && c.title.length<=200,'Give this version a title of 1–200 characters');
+  assert(typeof figma.saveVersionHistoryAsync==='function','Version history is unavailable in this editor. Use File → Save to version history.');
+  const saved=await figma.saveVersionHistoryAsync(c.title.trim(),String(c.description || '').slice(0,2000));
+  assert(saved && saved.id,'Figma did not confirm this version. Save it manually before continuing.');
+  return {versionId:saved.id,title:c.title.trim()};
+}
+function fileLink() {
+  const key=meta().fileKey;
+  assert(key && /^[\w-]+$/.test(key),'This file has no accessible key. Use Share in Figma.');
+  const kind=({slides:'slides',figjam:'board',figma:'design'})[figma.editorType];
+  return {url:'https://www.figma.com/'+kind+'/'+key,share:'Open Share to change access.',trash:'In the file browser, open the file menu and choose Move to trash.'};
+}
+function touch(node,refs) {
+  if (figma.editorType!=='slides' || !node || node.removed) return;
+  for (let p=node;p;p=p.parent) {
+    if (p.type==='SLIDE') {refs.touched.set(p.id,p);break;}
+    if (p.type==='PAGE') break;
+  }
+}
+// The public Slides API exposes transitions between slides. Create progressively
+// revealed copies BEFORE the original, preserving its content and outgoing transition.
+async function buildSteps(c,refs) {
+  assert(figma.editorType==='slides','Builds require a Slides deck');
+  const slide=await lookup(c.id,refs),row=slide.parent;
+  assert(slide.type==='SLIDE' && row && typeof row.insertChild==='function','Choose a slide in a row');
+  assert(Array.isArray(c.steps) && c.steps.length && c.steps.length<=30,'Provide 1–30 steps of layer IDs');
+  assert(c.effect===undefined || ['fade','rise'].includes(c.effect),'Build effect must be fade or rise');
+  const duration=c.duration===undefined?0.35:c.duration;
+  assert(Number.isFinite(duration) && duration>=0.01 && duration<=5,'duration is 0.01–5 seconds');
+  const used=new Set(),steps=[];
+  for (const step of c.steps) {
+    const paths=[];
+    for (const ref of (Array.isArray(step)?step:[step])) {
+      let n=await lookup(ref,refs);
+      assert(n!==slide && !used.has(n.id) && 'opacity' in n && n.visible!==false,'Use each visible slide layer once');
+      used.add(n.id);
+      const path=[];
+      while (n!==slide) {
+        const parent=n.parent;
+        assert(parent && parent.children && parent.type!=='INSTANCE','Pick editable layers in this slide');
+        path.unshift(parent.children.indexOf(n));n=parent;
+      }
+      paths.push(path);
+    }
+    assert(paths.length,'Each step needs at least one layer');steps.push(paths);
+  }
+  const copies=[];
+  try {
+    for (let i=0;i<steps.length;i++) {
+      const copy=slide.clone();copies.push(copy);
+      row.insertChild(row.children.filter(n=>n.id!==copy.id).findIndex(n=>n.id===slide.id),copy);
+      copy.name=slide.name+' · '+(i+1)+'/'+(steps.length+1);
+      for (const group of steps.slice(i)) for (const path of group) {
+        const layer=path.reduce((n,j)=>n.children[j],copy);
+        layer.opacity=0;
+        if (c.effect==='rise') layer.y+=24;
+      }
+      copy.setSlideTransition({style:'SMART_ANIMATE',duration,curve:'EASE_OUT',timing:{type:'ON_CLICK'}});
+    }
+  } catch (error) {
+    for (const n of copies.reverse()) if (!n.removed) n.remove();
+    throw error;
+  }
+  for (const n of copies) touch(n,refs);
+  return {id:slide.id,mode:'staged-slides',created:copies.map(summary)};
+}
 async function execute(c, refs) {
+  if (c.op==='locate') return locate(c,refs);
+  if (c.op==='version') return namedVersion(c);
+  if (c.op==='fileLink') return fileLink();
+  if (c.op==='build') return buildSteps(c,refs);
   assert(c && typeof c.op === 'string','Each command needs an op');
-  if (c.op === 'script') return nativeScript(c);
+  if (c.op === 'script') return nativeScript(c,refs);
   if (c.op === 'query') return queryLayers(c,refs);
   if (c.op === 'history') return receiptHistory();
   if (c.op === 'audit') return audit(c,refs);
@@ -1442,6 +1595,7 @@ async function execute(c, refs) {
     return nodes.map(summary);
   }
   const node = await lookup(c.id,refs);
+  if (mutations.has(c.op)) touch(node,refs);
   if (c.expect) {
     for (const key of Object.keys(c.expect)) {
       assert(readable.has(key) && key in node, 'Unknown precondition ' + key);
@@ -1493,20 +1647,30 @@ async function execute(c, refs) {
   } else throw Error('Unknown command: ' + c.op);
   return summary(node);
 }
-const mutations = new Set(['create','clone','svg','instance','update','move','imageFill','delete','transition','script','setProperties','media']);
+const mutations = new Set(['create','clone','svg','instance','update','move','imageFill','delete','transition','script','setProperties','media','build']);
 async function batch(commands,context) {
-  const refs = {aliases:new Map(), nodes:new Map(), actor:context && typeof context.actor==='string' ? context.actor.slice(0,80) : null, media:context && context.media}, results = [];
+  const refs = {touched:new Map(),aliases:new Map(), nodes:new Map(), actor:context && typeof context.actor==='string' ? context.actor.slice(0,80) : null, media:context && context.media}, results = [];
   let modifying = false;
   const review={layers:[],receipts:[],opaque:false};
-  const report=()=>review.layers.length || review.receipts.length || review.opaque ? {review} : {};
+  const report=()=>{
+    const out=review.layers.length || review.receipts.length || review.opaque ? {review} : {};
+    const slides=Array.from(refs.touched.values()).filter(n=>!n.removed).map(summary);
+    if (slides.length) out.proofTargets=slides;
+    return out;
+  };
   try {
     assert(Array.isArray(commands) && commands.length && commands.length <= 100,'Expected 1–100 commands');
+    const frames=commands.filter(c=>c.op==='media' && c.mode==='frame' && !c.into && c.x===undefined && c.y===undefined).length;
+    if (frames>1) refs.grid={columns:Math.ceil(Math.sqrt(frames)),column:0,height:0,x:0,y:0};
     for (const command of commands) {
+      assert(command.op!=='version' || !modifying && !refs.modified,'Save the named version before the first edit in a batch.');
       const alias = command.as;
       if (alias !== undefined) assert(typeof alias === 'string' && /^[\w-]{1,64}$/.test(alias) && !refs.aliases.has(alias),'Invalid or duplicate alias');
       modifying = modifying || mutations.has(command.op);
       if (command.op==='script') review.opaque=true;
       const value = await execute(command, refs);
+      if (mutations.has(command.op) && value && value.id && command.op!=='script' && command.op!=='delete')
+        touch(refs.nodes.get(value.id),refs);
       if (['plan','apply','revert'].includes(command.op)) {
         if (!review.receipts.includes(value.id)) review.receipts.push(value.id);
       } else if (command.op!=='script' && mutations.has(command.op) && value && value.id && !review.layers.some(n=>n.id===value.id)) {
@@ -1530,12 +1694,24 @@ figma.ui.onmessage = async msg => {
   }
   if (msg.type === 'paired') await figma.clientStorage.setAsync('paired-device',msg.key);
   if (msg.type === 'status') figma.ui.postMessage({type:'meta', meta:live()});
-  if (msg.type === 'size' && Number.isFinite(msg.height)) figma.ui.resize(356,Math.max(200,Math.min(720,Math.ceil(msg.height))));
+  if (msg.type==='recentFiles' && figma.openExternal) figma.openExternal('https://www.figma.com/files/recents-and-sharing');
+  if (msg.type==='release' && figma.openExternal) figma.openExternal('https://github.com/bomkino/figma-bridge/releases/tag/v'+version);
+  if (msg.type==='size' && Number.isFinite(msg.height)) {
+    if (msg.mini) figma.ui.resize(192,52);
+    else figma.ui.resize(356,Math.max(200,Math.min(720,Math.ceil(msg.height))));
+  }
   if (msg.type === 'run') {
     const run = async () => {
       let result;
       try {
-        if (msg.probe) result={ok:true,missing:msg.probe.filter(id=>!assetCache.has(id)),missingMedia:(msg.probeMedia || []).filter(id=>!mediaHashes.has(id))};
+        if (msg.stage) {
+          await mediaSource({media:msg.stage},{media:msg.media});
+          result={ok:true};
+        } else if (msg.probe) result={ok:true,missing:msg.probe.filter(id=>!assetCache.has(id)),missingMedia:(msg.probeMedia || []).filter(id=>{
+          const known=mediaHashes.get(id);
+          if (known) {mediaHashes.delete(id);mediaHashes.set(id,known);}
+          return !known;
+        })};
         else {stageAssets(msg.incoming,msg.required);result=await batch(msg.commands,{actor:msg.actor,media:msg.media});}
       } catch (error) {result={ok:false,error:String(error.message || error)};}
       figma.ui.postMessage({type:'result',request:msg.request,result});

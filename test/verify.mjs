@@ -1,6 +1,7 @@
 import './v4.mjs';
 import './v5.mjs';
 import './v6.mjs';
+import './v7.mjs';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,6 +44,7 @@ function editorFixture(editorType,name,fetchPanel,initialKey) {
     resize(w,h){this.width=w;this.height=h;}
     remove(){nodes.delete(this.id);this.removed=true;if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
     loadAsync(){return Promise.resolve();}
+    async exportAsync(){return Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001','hex');}
     getStyledTextSegments(){return [{}];}
     insertCharacters(at,text){this.characters=this.characters.slice(0,at)+text+this.characters.slice(at);}
     deleteCharacters(start,end){this.characters=this.characters.slice(0,start)+this.characters.slice(end);}
@@ -58,7 +60,8 @@ function editorFixture(editorType,name,fetchPanel,initialKey) {
   let copyAllowed=true,clipboard="",selectedField=null;
   const win={};
   const parent={postMessage:({pluginMessage})=>queueMicrotask(()=>api.ui.onmessage(pluginMessage))};
-  const api={editorType,fileKey:name.startsWith('Fixture ')?'Key'+name.slice(-1):null,base64Decode:s=>new Uint8Array(Buffer.from(s,'base64')),root:doc,currentPage:pg,showUI(html){vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],gui);},on(){},viewport:{scrollAndZoomIntoView(){}},
+  const api={editorType,fileKey:name.startsWith('Fixture ')?'Key'+name.slice(-1):null,base64Decode:s=>new Uint8Array(Buffer.from(s,'base64')),root:doc,currentPage:pg,showUI(html){vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],gui);},on(){},viewport:{center:{x:0,y:0},scrollAndZoomIntoView(){}},
+    base64Encode:b=>Buffer.from(b).toString('base64'),createImage:b=>({hash:createHash('sha256').update(b).digest('hex')}),
     createFrame:()=>create('FRAME'),createText:()=>create('TEXT'),createRectangle:()=>create('RECTANGLE'),
     createSlide:()=>{const slide=new Node('SLIDE');row.appendChild(slide);return slide;},
     getSlideGrid:()=>[row.children],commitUndo:()=>{undo++;},mixed:Symbol('mixed'),
@@ -143,24 +146,24 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     const paired=await api('/pair',{code});assert.equal(paired.status,200);key=(await paired.json()).key;
     assert.equal((await api('/pair',{code})).status,403);
   });
-  await t.test('six panels edit in parallel; a seventh waits for a slot and pausing one leaves five available',async()=>{
+  await t.test('32 panels edit in parallel, enforce capacity and isolate pause',async()=>{
     for (let i=0;i<4;i++) fixtures.push(editorFixture(i%2?'slides':'figma','Fixture '+i,panelFetch,key));
     await until(async()=>((await control('/files')).data.files.length===4));
     files=(await control('/files')).data.files.sort((a,b)=>a.name.localeCompare(b.name));
     assert.equal(new Set(files.map(f=>f.id)).size,4);
-    const extra=[editorFixture('figma','Extra A',panelFetch,key),editorFixture('slides','Extra B',panelFetch,key)];
+    const extra=Array.from({length:28},(_,i)=>editorFixture(i%2?'figma':'slides','Extra '+i,panelFetch,key));
     try {
-      await until(async()=>(await control('/files')).data.files.length===6);
-      const six=(await control('/files')).data;
-      assert.equal(six.capacity,6);
-      assert.equal((await api('/connect',{name:'seventh',editor:'figma'},key)).status,409);
+      await until(async()=>(await control('/files')).data.files.length===32);
+      const connected=(await control('/files')).data;
+      assert.equal(connected.capacity,32);
+      assert.equal((await api('/connect',{name:'overflow',editor:'figma'},key)).status,409);
       const create=(f,i)=>control('/run',{file:f.id,commands:[{op:'create',type:f.editor==='slides'?'SLIDE':'FRAME',props:{name:'Concurrent '+i}},{op:'context'}]});
-      const responses=await Promise.all(six.files.map(create));
-      responses.forEach((r,i)=>{assert.ok(r.data.ok,r.data.error);assert.equal(r.data.results[1].file.name,six.files[i].name);});
-      await control('/pause',{file:six.files[0].id,paused:true});
-      const five=await Promise.all(six.files.slice(1).map(f=>control('/run',{file:f.id,commands:[{op:'context'}]})));
-      assert.ok(five.every(r=>r.data.ok));
-      await control('/pause',{file:six.files[0].id,paused:false});
+      const responses=await Promise.all(connected.files.map(create));
+      responses.forEach((r,i)=>{assert.ok(r.data.ok,r.data.error);assert.equal(r.data.results[1].file.name,connected.files[i].name);});
+      await control('/pause',{file:connected.files[0].id,paused:true});
+      const others=await Promise.all(connected.files.slice(1).map(f=>control('/run',{file:f.id,commands:[{op:'context'}]})));
+      assert.ok(others.every(r=>r.data.ok));
+      await control('/pause',{file:connected.files[0].id,paused:false});
     } finally {await Promise.all(extra.map(f=>f.stop()));}
     assert.equal((await control('/run',{file:'missing',commands:[{op:'context'}]})).status,404);
   });
@@ -514,6 +517,35 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     }
     times.sort((a,b)=>a-b);
     t.diagnostic(trials+' abrupt helper restarts, kill to first confirmed job: median '+times[Math.floor(trials/2)].toFixed(1)+' ms, p95 '+times[Math.ceil(trials*.95)-1].toFixed(1)+' ms, max '+times.at(-1).toFixed(1)+' ms.');
+  });
+  await t.test('100 hardlinked stills make one streamed batch, and retrying the same ID does not duplicate layers',async()=>{
+    const peer=stdioPeer(env);peers.push(peer);
+    const items=Array.from({length:100},(_,i)=>{
+      const original=path.join(shortState,'original-'+i+'.gif'),link=path.join(shortState,'linked-'+i+'.gif');
+      fs.writeFileSync(original,Buffer.concat([Buffer.from('GIF89a'),Buffer.from([2,0,3,0,0,i])]));
+      fs.linkSync(original,link);
+      return {path:link,mode:'frame'};
+    });
+    const args={file:files[2].id,items,requestId:'hardlink-batch'};
+    const run=async()=>JSON.parse((await peer.call('tools/call',{name:'pitchdog_media',arguments:args})).content[0].text);
+    const placed=await run();assert.equal(placed.ok,true,placed.error);
+    assert.equal(placed.results.length,100);
+    assert.equal(new Set(placed.results.map(n=>n.id)).size,100);
+    assert.equal(new Set(placed.results.map(n=>[n.bounds.x,n.bounds.y].join(','))).size,100);
+    assert.deepEqual((await run()).results,placed.results);
+  });
+  await t.test('Slides proof files are scoped to the job, deduplicated and private',async()=>{
+    const file=files[1].id;
+    const result=(await control('/run',{file,commands:[
+      {op:'create',type:'SLIDE',as:'one'},{op:'create',type:'SLIDE',as:'two'},
+      {op:'create',type:'RECTANGLE',parent:'@one',as:'box'},{op:'move',id:'@box',parent:'@two'}
+    ]})).data;
+    assert.ok(result.ok,result.error);
+    assert.deepEqual(result.proofs?.map(p=>p.id),result.results.slice(0,2).map(s=>s.id),JSON.stringify(result.proofErrors));
+    for (const proof of result.proofs) {
+      assert.equal(path.dirname(proof.path),path.join(shortState,'proofs'));
+      assert.equal(fs.statSync(proof.path).mode&0o777,0o600);
+    }
   });
   await t.test('unacknowledged offers are retried and a late offer cannot start the same edit twice',async()=>{
     const s=await (await api('/connect',{name:'Offer fixture',editor:'figma',protocol:3},key)).json();

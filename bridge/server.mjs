@@ -1,4 +1,4 @@
-import {save,remove,restore,retention,putAsset,readAsset,jobAssets,spool,resultOf,trimOutputs,putMedia,hasMedia,mediaPath,mediaInfo,jobMedia} from './storage.mjs';
+import {saveProof,trimProofs,save,remove,restore,retention,putAsset,readAsset,jobAssets,spool,resultOf,trimOutputs,putMedia,hasMedia,mediaPath,mediaInfo,jobMedia} from './storage.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +25,7 @@ function openRequests() {
   for (const [id,r] of requests) if (Date.now()-r.seen>20000) requests.delete(id);
   return [...requests.values()];
 }
-const capacity=Number(process.env.PITCHDOG_CAPACITY || 6);
+const capacity=Number(process.env.PITCHDOG_CAPACITY || 32);
 if (!Number.isInteger(capacity) || capacity<1 || capacity>256) throw Error('PITCHDOG_CAPACITY must be 1–256');
 const recent=new Map(), records=new Map();
 const terminal=r=>!['queued','offered','running'].includes(r.state);
@@ -256,7 +256,7 @@ function cancelJob(r) {
 function expire() {
   const now=Date.now();
   for (const r of records.values()) if (terminal(r) && r.until<=now) forgetRecord(r);
-  trimOutputs(records);pruneHistory();
+  trimOutputs(records);trimProofs();pruneHistory();
   for (const f of files.values()) if (!f.job && now-f.seen>32000) drop(f);
 }
 for (const f of restore('sessions')) files.set(f.id,{...f,queue:[],poll:null,job:null,checkpoint:f.seen});
@@ -326,6 +326,7 @@ const pluginHandler = handler(async (req, res) => {
     file.fileKey=typeof data.fileKey==='string'?data.fileKey.slice(0,160):null;
     file.version=typeof data.version==='string'?data.version.slice(0,32):null;
     file.protocol=[2,3,4].includes(data.protocol)?data.protocol:1;file.paused=false;file.selection=readSelection(data.selection);trackSession(file);files.set(file.id,file);
+    if (files.size===5) for (const other of files.values()) wake(other,{paused:other.paused});
     return send(res,200,{id:file.id, secret:file.secret});
   }
   const file = files.get(data.id);
@@ -373,7 +374,12 @@ const pluginHandler = handler(async (req, res) => {
     const selection=readSelection(data.selection);if (selection) file.selection=selection;
     if (typeof data.name === 'string' && data.name!==file.name) {file.name=data.name.slice(0,200);trackSession(file);}
     wake(file,{paused:file.paused});
-    const poll = {res, timer:setTimeout(() => wake(file,{paused:file.paused}), 10000)};
+    // Share Chromium's small HTTP/1 socket pool. Leave room for new connections,
+    // ACKs and uploads, even with 32 idle panels on the same origin.
+    const held=Array.from(files.values()).filter(f=>f.poll).length;
+    if (held>=4 && !file.job && !file.queue.length && atLeast(file.version,'7.0.0'))
+      return send(res,200,{paused:file.paused,retryMs:350});
+    const poll = {res, timer:setTimeout(() => wake(file,{paused:file.paused}), files.size>4 && !file.job?450:10000)};
     file.poll = poll;
     res.once('close', () => {
       clearTimeout(poll.timer);
@@ -381,11 +387,21 @@ const pluginHandler = handler(async (req, res) => {
     });
     return dispatch(file);
   }
+  if (req.url==='/proof') {
+    const job=file.job;
+    if (!job || job.r.id!==data.jobId || job.r.state!=='running' || file.editor!=='slides') fail(403,'No active Slides batch');
+    const index=job.proofs?.length || 0;
+    if (index>=500 || typeof data.slideId!=='string' || !data.slideId || data.slideId.length>160) fail(400,'Invalid proof target');
+    const path=saveProof(job.r.id,index,data.base64);
+    (job.proofs??=[]).push({id:data.slideId,name:String(data.name||'').slice(0,200),path});
+    return send(res,200,{saved:true});
+  }
   if (req.url === '/result') {
     const r=records.get(data.jobId);
     if (r && r.file===file.id && ['finished','failed'].includes(r.state)) return send(res,200,{received:true});
     if (!file.job || file.job.r.state!=='running' || file.job.r.id!==data.jobId) fail(409,'Job is no longer running');
     if (typeof data.result?.ok!=='boolean') fail(400,'Invalid result');
+    if (file.job.proofs) data.result.proofs=file.job.proofs;
     finishJob(file,file.job,data.result.ok?'finished':'failed',200,data.result);
     return send(res,200,{received:true});
   }
@@ -505,6 +521,8 @@ const control = http.createServer(handler(async (req,res) => {
   const transient=!data.requestId && !data.detach && data.commands.every(c=>readOps.has(c?.op));
   if (!transient && records.size>=2048) fail(429,'Receipt capacity reached. Wait for a receipt to expire.');
   const media=jobMedia(data.commands);
+  if (!atLeast(file.version,'7.0.0') && (media.length>6 || data.commands.some(c=>['locate','build','version','fileLink'].includes(c?.op) || c?.poster!==undefined || c?.showPoster!==undefined || c?.source?.format==='webp')))
+    fail(409,'Close and reopen pitch.dog bridge in this file to use v7 features.');
   if (data.commands.some(c=>c?.op==='media') && !atLeast(file.version,'6.0.0')) fail(409,'Reopen the updated Figma plugin (v6) to place video and GIFs.');
   const timeout=data.timeoutMs??(data.commands.some(c=>c?.op==='script')?600000:media.length?300000:60000);
   if (!Number.isInteger(timeout) || timeout<1000 || timeout>3600000) fail(400,'timeoutMs must be 1,000–3,600,000');

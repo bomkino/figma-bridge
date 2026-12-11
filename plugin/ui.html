@@ -282,11 +282,53 @@ details[open] > .drawer {animation:reveal .24s var(--ease-out)}
   .switch-row input {border:1px solid CanvasText}
   .switch-row input:checked {background:Highlight}
 }
+/* The compact panel preserves the live status and release link. */
+main {gap:10px;padding:12px 14px 14px;grid-template-columns:minmax(0,1fr)}
+header {gap:8px;padding:1px 0 3px}
+.brand {gap:9px;margin-right:auto}
+.signature {display:grid;justify-items:start;gap:1px;white-space:nowrap}
+.pup {flex:none;width:38px;height:38px}
+#release,#fold {background:transparent;box-shadow:none;padding:0;border:none;min-width:0}
+#release {min-height:16px;color:var(--muted);gap:4px;border-radius:4px}
+#release:hover {color:var(--ink);text-decoration:underline}
+#fold {width:29px;min-height:29px;background:var(--card);box-shadow:var(--shadow);border-radius:9px;flex:none}
+#fold:hover {background:var(--accent);color:var(--accent-ink)}
+#status {height:24px;padding-inline:9px}
+#panel > [aria-labelledby=file] {overflow:hidden;border-radius:16px}
+.file-info {background:radial-gradient(ellipse at 112% 45%,color-mix(in srgb,var(--accent) 17%,transparent),transparent 62%)}
+#file {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#metrics {background:color-mix(in srgb,var(--well) 46%,var(--card))}
+#operations {min-height:34px;padding:0 4px 0 10px;gap:6px}
+#activity {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pause-file {min-height:32px;background:transparent;box-shadow:none;padding:0 6px}
+#pause-file:hover {color:var(--good)}
+#proof-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+#proof-grid button {padding:0;overflow:hidden}
+#proof-grid img {width:100%;display:block}
+#file-tools .actions,#poster-tools .actions {display:flex;gap:8px}
+#file-tools .actions button,#poster-tools .actions button {flex:1}
+#file-tools p {color:var(--muted)}
+#panel[data-mini] {height:52px;padding:7px 9px;display:block;overflow:hidden}
+#panel[data-mini] > :not(header),#panel[data-mini] .signature > span {display:none}
+#panel[data-mini] header {padding:0;gap:6px;height:38px;position:relative}
+#panel[data-mini] .pup {width:36px;height:36px}
+#panel[data-mini] .brand {gap:0}
+#panel[data-mini] #status {position:absolute;left:46px;top:0;background:none;padding:0;height:20px;font-size:12px}
+#panel[data-mini] #release {position:absolute;top:20px;left:46px;font-size:11px}
+#panel[data-mini] #fold svg {transform:rotate(180deg)}
+#panel[data-mini] #fold svg path {d:path("M2 6V2h4m8 8v4h-4M6 6 2 2m8 8 4 4")}
+@media (prefers-reduced-motion:no-preference) {
+  .is-working .pup {animation:wag .75s ease-in-out infinite alternate}
+  .pup .eyes {animation:blink 5s linear infinite;transform-origin:20px 18px}
+  @keyframes wag {from {transform:rotate(-7deg)} to {transform:rotate(7deg)}}
+  @keyframes blink {0%,93%,97%,100% {transform:scaleY(1)} 95% {transform:scaleY(.1)}}
+}
 </style>
 <main id="panel" class="is-opening" data-pd-density="compact" data-pd-ui="body">
 <header>
-  <div class="brand"><span class="mark" aria-hidden="true"><i></i><b></b></span><span data-pd-ui="panel-title">pitch.dog <span class="soft">bridge</span></span></div>
+  <div class="brand"><svg class="pup" viewBox="0 0 40 40" aria-hidden="true" fill="none"><rect width="40" height="40" rx="13" fill="#D4FA75"/><g fill="#1a2412"><path d="M16 10C10 3 5 10 4 19c-.4 4 5 5 7 1l5-10Zm8 0c6-7 11 0 12 9 .4 4-5 5-7 1l-5-10Z"/><path d="M16 23c0-2 8-2 8 0 0 1-2 4-4 4s-4-3-4-4"/><g class="eyes"><ellipse cx="14" cy="18" rx="1.75" ry="2.4"/><ellipse cx="26" cy="18" rx="1.75" ry="2.4"/></g></g><path d="M16.5 28c0 8 7 8 7 0" fill="#ff957e" stroke="#1a2412" stroke-width="1.7"/><path d="M12 26q4 5 8 0 4 5 8 0" stroke="#1a2412" stroke-width="1.8" stroke-linecap="round"/></svg><div class="signature"><span data-pd-ui="panel-title">pitch.dog <span class="soft">bridge</span></span><button id="release" data-pd-ui="metadata" title="Open this release on GitHub">GitHub</button></div></div>
   <span id="status" role="status" aria-live="polite" data-pd-ui="badge">Opening</span>
+  <button id="fold" aria-label="Collapse bridge" title="Collapse bridge" aria-expanded="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h4V2m8 8h-4v4M6 6 2 2m8 8 4 4"/></svg></button>
 </header>
 <section class="card" id="pick" hidden aria-live="polite">
   <p class="kicker" data-pd-ui="badge">Selection request</p>
@@ -314,8 +356,23 @@ details[open] > .drawer {animation:reveal .24s var(--ease-out)}
 <p id="message" aria-live="polite" data-pd-ui="caption" hidden></p>
 <div id="target-manual" hidden><label for="target-text" data-pd-ui="label">Select and copy this target</label><textarea id="target-text" data-pd-ui="code" readonly></textarea></div>
 <div class="card list">
-  <button id="media-pick" data-pd-ui="action"><span data-pd-ui="label">Place video or GIF</span><span id="media-where" data-pd-ui="caption">New frame</span></button>
-  <input type="file" id="media-file" accept="video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm,image/gif,image/png,image/jpeg" hidden>
+  <button id="media-pick" data-pd-ui="action"><span data-pd-ui="label">Place media</span><span id="media-where" data-pd-ui="caption">New frame</span></button>
+  <input type="file" id="media-file" accept="video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm,image/gif,image/png,image/jpeg,image/webp,.webp" hidden>
+  <details id="proof-drawer" hidden><summary data-pd-ui="label" id="proof-total">Slide proofs</summary><div class="drawer" id="proof-grid"></div></details>
+  <details id="poster-tools" hidden><summary data-pd-ui="label">Video poster</summary><div class="drawer">
+    <p data-pd-ui="caption">Select a video layer to switch between the video and a still. Playback stays hidden while the still is showing.</p>
+    <input type="file" id="poster-file" accept="image/png,image/jpeg,image/webp,.webp" hidden>
+    <button id="attach-poster" data-pd-ui="action">Choose still…</button>
+    <div class="actions"><button id="show-poster" data-pd-ui="action">Show still</button><button id="show-video" data-pd-ui="action">Show video</button></div>
+    <button id="detach-poster" class="quiet" data-pd-ui="action">Remove still</button>
+  </div></details>
+  <details id="file-tools"><summary data-pd-ui="label">File tools</summary><div class="drawer">
+    <label for="version-name" data-pd-ui="caption">Save to Figma version history</label>
+    <div class="field"><input id="version-name" placeholder="Before media pass" maxlength="200" data-pd-ui="input"><button id="save-version" data-pd-ui="action">Save</button></div>
+    <div class="actions"><button id="file-link" data-pd-ui="action">Copy file link</button><button id="file-help" data-pd-ui="action">Share or trash</button></div>
+    <button id="file-recent" hidden data-pd-ui="action">Open recent files in Figma</button>
+    <p id="file-hint" role="status" data-pd-ui="caption"></p>
+  </div></details>
   <details id="job-drawer" hidden><summary data-pd-ui="label">Job history</summary><div class="drawer"><input id="job-filter" data-pd-ui="input" aria-label="Filter job history" placeholder="Filter by task, agent or outcome"><div id="job-list" aria-live="polite" data-pd-ui="caption"></div><div class="pager"><button id="jobs-prev" data-pd-ui="action">Previous</button><button id="jobs-next" data-pd-ui="action">Next</button></div></div></details>
   <details id="review" hidden><summary data-pd-ui="label">Review bulk edits</summary>
     <div class="drawer" id="review-body"><select id="review-choice" data-pd-ui="input" aria-label="Bulk edit to review" hidden></select>
@@ -359,7 +416,39 @@ function message(text='') {
   el('message').textContent=text;
   el('message').hidden=!text;
 }
+let mini=false;
+function resizePanel() {
+  post({type:'size',mini,height:mini?52:Math.ceil(el('panel').getBoundingClientRect().height)});
+}
+function fold(value) {
+  mini=value;
+  el('panel').toggleAttribute('data-mini',mini);
+  const title=mini?'Expand bridge':'Collapse bridge';
+  el('fold').title=title;el('fold').setAttribute('aria-label',title);
+  el('fold').setAttribute('aria-expanded',String(!mini));
+  resizePanel();
+}
+el('fold').onclick=()=>fold(!mini);
+el('release').onclick=()=>post({type:'release'});
+el('file-recent').onclick=()=>post({type:'recentFiles'});
+el('file-help').onclick=()=>{el('file-recent').hidden=false;el('file-hint').textContent='Use Share in Figma to change access. To move this file to trash, open its menu in the file browser.';};
+el('file-link').onclick=async ()=>{
+  const r=await canvas([{op:'fileLink'}]);
+  el('file-hint').textContent=!r.ok?r.error:copyText(r.results[0].url,el('file-link'))?'File link copied. Existing permissions apply.':r.results[0].url;
+};
+el('save-version').onclick=async ()=>{
+  const button=el('save-version'),title=el('version-name').value.trim();
+  if (!title) {el('version-name').focus();el('file-hint').textContent='Enter a version name first.';return;}
+  button.disabled=true;
+  try {
+    const r=await canvas([{op:'version',title}]);
+    el('file-hint').textContent=r.ok?'Saved “'+title+'” in version history.':r.error;
+    if (r.ok) el('version-name').value='';
+  } finally {button.disabled=false;}
+};
 function status(text,online=false) {
+  if (!online && mini) fold(false);
+  el('fold').disabled=!online;
   el('target').disabled=!online;
   if (!online) el('target-manual').hidden=true;
   el('id-copy').hidden=!online;
@@ -406,6 +495,8 @@ function selectionText(selection) {
 }
 function showMeta(value) {
   meta=value;
+  el('release').textContent='GitHub v'+value.version;
+  el('poster-tools').hidden=value.editor==='figjam' || !value.selection || value.selection.count!==1;
   el('file').textContent=value.name;
   el('file').title=value.name;
   el('page').textContent=value.page;
@@ -441,7 +532,56 @@ async function fetchMedia(active,jobId,sha) {
     return new Uint8Array(await res.arrayBuffer());
   } finally {clearTimeout(timer);}
 }
-function canvas(commands,extra={}) {
+// Chromium decodes still WebP in memory, preserving transparency. No external
+// converter, temporary JPEG or network access is needed.
+async function imageBytes(bytes) {
+  if (bytes[0]!==82 || bytes[1]!==73 || bytes[2]!==70 || bytes[3]!==70 ||
+      bytes[8]!==87 || bytes[9]!==69 || bytes[10]!==66 || bytes[11]!==80) return bytes;
+  if (bytes[15]===88 && (bytes[20]&2)) throw Error('Animated WebP needs conversion to GIF or video.');
+  const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/webp'}));
+  try {
+    const surface=document.createElement('canvas');
+    const scale=Math.min(1,4096/Math.max(bitmap.width,bitmap.height));
+    surface.width=Math.max(1,Math.round(bitmap.width*scale));surface.height=Math.max(1,Math.round(bitmap.height*scale));
+    surface.getContext('2d').drawImage(bitmap,0,0,surface.width,surface.height);
+    const png=await new Promise(done=>surface.toBlob(done,'image/png'));
+    if (!png) throw Error('Could not decode WebP');
+    return new Uint8Array(await png.arrayBuffer());
+  } finally {bitmap.close();}
+}
+async function captureProofs(result,active,jobId) {
+  const targets=result.proofTargets || [];
+  delete result.proofTargets;
+  if (!targets.length) return;
+  el('proof-grid').replaceChildren();el('proof-drawer').hidden=true;
+  let count=0;
+  for (const target of targets) {
+    try {
+      const shot=await sendCanvas([{op:'export',id:target.id,maxSize:1280,format:'PNG'}]);
+      if (!shot.ok) throw Error(shot.error);
+      const {base64}=shot.results[0];
+      if (active) await api('/proof',{...active,jobId,slideId:target.id,name:target.name,base64},30000);
+      if (++count<=12) {
+        const img=document.createElement('img');
+        img.alt=target.name;img.title='Show '+target.name;img.src='data:image/png;base64,'+base64;
+        const button=action('');button.setAttribute('aria-label','Show '+target.name);button.appendChild(img);
+        button.onclick=()=>canvas([{op:'focus',id:target.id}]);
+        el('proof-grid').appendChild(button);
+      }
+    } catch(error) {(result.proofErrors ||= []).push({id:target.id,error:String(error.message || error)});}
+  }
+  el('proof-total').textContent='Slide proofs · '+count+(count>12?' (first 12 shown)':'');
+  el('proof-drawer').hidden=!count;
+}
+async function canvas(commands,extra={},active,jobId) {
+  const result=await sendCanvas(commands,extra);
+  if (result.proofTargets) {
+    try {await captureProofs(result,active,jobId);}
+    catch (error) {result.proofErrors=[{error:String(error.message || error)}];}
+  }
+  return result;
+}
+function sendCanvas(commands,extra={}) {
   return new Promise(resolve=>{
     const request=++sequence;
     pending.set(request,resolve);
@@ -591,17 +731,31 @@ async function runPacket(active,job) {
         const status=await canvas([], {probe:assets});
         if (!status.ok) throw Error(status.error);
         const missing=status.missing;
-        await Promise.all(missing.map(async sha=>{
-          incoming[sha]=(await api('/asset',{...active,jobId:job.id,sha})).base64;
-        }));
+        async function fetchNext() {
+          while (missing.length) {
+            const sha=missing.shift(),original=(await api('/asset',{...active,jobId:job.id,sha})).base64;
+            incoming[sha]=original;
+            if (original.startsWith('UklGR')) {
+              const bytes=Uint8Array.from(atob(original),v=>v.charCodeAt(0)),png=await imageBytes(bytes);
+              if (png!==bytes) incoming[sha]={original,png};
+            }
+          }
+        }
+        await Promise.all(Array.from({length:Math.min(missing.length,4)},fetchNext));
       }
       const media={}, wanted=job.media || [];
       if (wanted.length) {
         const status=await canvas([], {probe:[],probeMedia:wanted});
         if (!status.ok) throw Error(status.error);
-        for (const sha of status.missingMedia || []) media[sha]=await fetchMedia(active,job.id,sha);
+        // Register each file immediately. Only Figma hashes survive between
+        // iterations, even for a 100-item job. No layer changes until all succeed.
+        for (const sha of status.missingMedia || []) {
+          const bytes=await imageBytes(await fetchMedia(active,job.id,sha));
+          const staged=await sendCanvas([],{stage:sha,media:{[sha]:bytes}});
+          if (!staged.ok) throw Error(staged.error);
+        }
       }
-      result=await canvas(job.commands,{required:assets,incoming,media,actor:job.actor});
+      result=await canvas(job.commands,{required:assets,incoming,media,actor:job.actor},active,job.id);
     } catch(error) {result={ok:false,error:String(error.message || error)};}
     const reply={...active,jobId:job.id,result};
     let wire=JSON.stringify(reply);
@@ -641,6 +795,7 @@ async function loop() {
         const active=session;
         const packet=await api('/poll',{...active,...meta},15000);
         if (typeof packet.paused==='boolean') filePaused=packet.paused;
+        if (packet.retryMs) await pause(packet.retryMs);
         if (packet.job) await runPacket(active,packet.job);
         else if (failure) {status('Connected',true);message();}
         if (enabled && session===active) {status('Connected',true);paintActivity();}
@@ -711,7 +866,7 @@ el('target').onclick=async ()=>{
   message(copied?'File and selection copied for your agent.':'Press ⌘C to copy the selected target.');
 };
 if (typeof ResizeObserver==='function') {
-  new ResizeObserver(entries=>post({type:'size',height:Math.ceil(el('panel').getBoundingClientRect().height)})).observe(el('panel'));
+  new ResizeObserver(resizePanel).observe(el('panel'));
 }
 el('apply').onclick=async ()=>{
   if (el('apply').disabled) return;
@@ -881,7 +1036,7 @@ el('revert').onclick=async ()=>{
   } finally {if (lastEdit===target) el('revert').disabled=false;}
 };
 // The designer's own picker. Bytes go straight to the canvas, so it works without the helper too.
-const mediaTypes=/^(video\/(mp4|quicktime|webm)|image\/(gif|png|jpeg))$/, mediaNames=/\.(mp4|m4v|mov|webm|gif|png|jpe?g)$/i;
+const mediaTypes=/^(video\/(mp4|quicktime|webm)|image\/(gif|png|jpeg|webp))$/, mediaNames=/\.(mp4|m4v|mov|webm|gif|webp|png|jpe?g)$/i;
 function mediaWhere() {
   const count=meta.selection && meta.selection.count || 0, first=count===1 && meta.selection.layers[0];
   el('media-where').textContent=first?'Into '+first.name:meta.editor==='slides'?'Onto this slide':'New frame';
@@ -901,22 +1056,44 @@ function measure(file) {
 }
 async function placeFile(file) {
   if (!file) return;
-  if (!mediaTypes.test(file.type) && !mediaNames.test(file.name)) return message('Choose an MP4, MOV, WebM, GIF, PNG or JPEG.');
+  if (mini) fold(false);
+  if (!mediaTypes.test(file.type) && !mediaNames.test(file.name)) return message('Choose an MP4, MOV, WebM, GIF, WebP, PNG or JPEG.');
   if (file.size>100*1024*1024) return message('This file is over 100 MB, the Figma limit. Export a smaller version.');
   const name=file.name.replace(/\.[^.]+$/,'').slice(0,120);
   el('media-pick').disabled=true;message('Placing '+name+'…');
   try {
-    const [bytes,info]=await Promise.all([file.arrayBuffer().then(b=>new Uint8Array(b)),measure(file)]);
+    const [bytes,info]=await Promise.all([file.arrayBuffer().then(b=>imageBytes(new Uint8Array(b))),measure(file)]);
     const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
     const into=meta.selection && meta.selection.count===1?'$selection':undefined;
     const result=await canvas([{op:'media',media:id,into,reveal:true,source:{...info,name}}],{media:{[id]:bytes},actor:'Designer'});
     if (!result.ok) return message(result.error);
     const placed=result.results[0], verb={frame:'Placed',layer:'Placed',fill:'Filled',swap:'Swapped'}[placed.placed] || 'Placed';
-    const play=placed.playback && placed.playback.applied===false?' Set looping in Prototype → Video.':'';
+    const play=placed.playback && placed.playback.applied===false?' Check mute, loop and autoplay in Prototype → Video.':'';
     message(verb+' '+name+(placed.parent && placed.placed!=='frame'?' in '+placed.parent.name:'')+'.'+play);
   } catch (error) {message(String(error.message || error));}
   finally {el('media-pick').disabled=false;el('media-file').value='';}
 }
+async function setPoster(options,media={}) {
+  const reply=await canvas([{op:'media',into:'$selection',...options}],{media,actor:'Designer'});
+  if (!reply.ok) return message(reply.error);
+  const poster=reply.results[0].poster;
+  message(poster?(poster.showing==='video'?'Video showing. Still attached.':'Still showing. Choose Show video before presenting.'):'Still removed.');
+}
+el('show-poster').onclick=()=>setPoster({showPoster:true});
+el('show-video').onclick=()=>setPoster({showPoster:false});
+el('detach-poster').onclick=()=>setPoster({poster:null});
+el('attach-poster').onclick=()=>el('poster-file').click();
+el('poster-file').onchange=async ()=>{
+  const file=el('poster-file').files[0];
+  if (!file) return;
+  try {
+    if (file.size>100*1024*1024 || !/\.(png|jpe?g|webp)$/i.test(file.name)) throw Error('Choose a PNG, JPEG or WebP under 100 MB.');
+    const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+    const bytes=await imageBytes(new Uint8Array(await file.arrayBuffer()));
+    await setPoster({poster:id,showPoster:true},{[id]:bytes});
+  } catch (error) {message(error.message);}
+  finally {el('poster-file').value='';}
+};
 el('media-pick').onclick=()=>el('media-file').click();
 el('media-file').onchange=()=>placeFile(el('media-file').files[0]);
 let dragDepth=0;
@@ -941,6 +1118,7 @@ window.onmessage=event=>{
   const m=event.data.pluginMessage;
   if (m.type==='pick') {
     clearTimeout(pickTimer);pick=m.ticket;
+    if (mini && pick.state==='waiting') fold(false);
     el('pick').hidden=pick.state!=='waiting';
     el('pick-prompt').textContent=m.error || pick.prompt;
     pickTimer=setTimeout(()=>{el('pick').hidden=true;},Math.max(0,pick.expires-Date.now()));

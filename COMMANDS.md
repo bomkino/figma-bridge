@@ -279,7 +279,7 @@ pitchdog export . NODE_ID preview.png
 
 `bridge.file(name)` returns the attachment's bytes. `bridge.image(name)` returns a native Figma image. Use `--detach`, `--id REQUEST_ID`, or `--timeout-ms MILLISECONDS` for long jobs. Export accepts PNG, JPG (or .jpeg), SVG, or PDF and never overwrites a file.
 
-Codex and Claude use the same scripts and images through `pitchdog_edit`. Run `pitchdog asset PATH` to register a file and get its SHA-256. Send `{"op":"script","source":"SCRIPT_SHA","attachments":{"logo":"IMAGE_SHA"},"args":{}}`, or `{"op":"imageFill","id":"NODE_ID","asset":"IMAGE_SHA"}`. The helper caches up to 64 MiB. One attachment can be up to 6 MiB; a script up to 512 KiB, with up to 32 assets totaling 12 MiB per batch. A running panel caches up to 24 MiB of decoded assets. When an asset is evicted, registering its source file again restores the same ID.
+Codex and Claude use the same scripts and images through `pitchdog_edit`. Run `pitchdog asset PATH` to register a file and get its SHA-256. Send `{"op":"script","source":"SCRIPT_SHA","attachments":{"logo":"IMAGE_SHA"},"args":{}}`, or `{"op":"imageFill","id":"NODE_ID","asset":"IMAGE_SHA"}`. The helper caches up to 64 MiB. One attachment can be up to 6 MiB and a script up to 512 KiB, with up to 101 assets totaling 48 MiB per batch. A running panel caches up to 24 MiB of decoded assets. When an asset is evicted, registering its source file again restores the same ID.
 
 ## Motion media
 
@@ -295,11 +295,11 @@ The helper reads the file's size and duration itself, uploads it once (up to 100
 |---|---|
 | Nothing | A new frame at the clip's aspect ratio, centered in view. Width is the clip's, up to 1920, or `width`. In Slides, the media fills the open slide. |
 | A frame, component, section, group or slide | A media layer at the back that fills it and stretches with it. The layer keeps the frame's corner radius and works inside auto layout. Placing again swaps that layer and does not stack another. |
-| A layer that already holds video or an image | Swapped in place, with its fit, crop, filters and playback kept. |
+| A layer that already holds video or an image | Swapped in place, preserving fit, crop, filters and accessible playback flags. |
 | A rectangle, ellipse or other shape | The media becomes its fill. |
 | Text | Refused, with what to pass instead. |
 
-New video **autoplays, loops and is muted** unless you pass `autoplay`, `loop` or `muted`. Browsers block autoplay with sound. Other options:
+New video **requests autoplay, looping and mute** unless you pass `autoplay`, `loop` or `muted`. Browsers block autoplay with sound. Other options:
 
 - `fit`: `cover` (default), `contain`, `crop` or `tile`.
 - `focus`: with `cover`, the part to keep in frame: `top`, `bottom`, `left`, `right`, a corner such as `top-left`, or `{"x":0.5,"y":0.2}`.
@@ -325,7 +325,45 @@ pitchdog media list ~/Reels
 
 The raw command is `{"op":"media","media":"SHA256","source":{"width":1920,"height":1080},"into":"ID"}` in `pitchdog_edit`. The `media` field is a file uploaded with `pitchdog_media` or `pitchdog media`.
 
-In the panel, **Place video or GIF** opens a file picker. You can also drop a file anywhere on the panel. It goes into the selected layer, onto the open slide, or into a new frame.
+In the panel, **Place media** opens a file picker. You can also drop a file anywhere on the panel. It goes into the selected layer, onto the open slide, or into a new frame.
+
+## Production batches
+
+Use `pitchdog_media` with an `items` array for up to 100 placements in one file. Use separate calls for other files. Up to 32 open panels can work at once. Each item accepts the single-file options above. Give each item a destination, or choose `mode: "frame"` to lay out new frames in a grid. Use a stable `requestId` for transport retries and a new ID for different work.
+
+```json
+{"file":"name:Launch","requestId":"launch-a1","items":[
+  {"into":"31:7","path":"/Users/em/Film.mov","poster":"/Users/em/Still.webp"},
+  {"into":"32:8","path":"/Users/em/Art.webp","fit":"contain"}
+]}
+```
+
+For the CLI save the array alone in `items.json` and run `pitchdog media FILE --batch items.json --id launch-a1`. Preflight checks the source files before upload. Use up to 100 MB per file and 1 GiB per batch. The helper deduplicates by SHA-256. The panel registers one media file at a time before making edits. As with all edit commands, a failure during placement can leave earlier edits in place. Check `failedIndex` and use Figma Undo when necessary.
+
+Still WebP decodes locally to PNG with alpha. The panel scales images larger than 4096 px on their longest side to fit. Convert animated WebP to video or GIF first. Hardlinked regular files work directly. Script attachments keep the original bytes in `bridge.file(name)` and provide the decoded image in `bridge.image(name)`.
+
+To show an attached poster pass `{"into":"31:7","showPoster":true}`. Pass false to restore the video or `"poster":null` to remove the still. In **Video poster**, choose a still, then choose **Show video** before presenting. These are alternate fills on one layer. Figma's [video paint](https://developers.figma.com/docs/plugins/api/Paint/) has no native pause poster. Check playback after switching. The bridge restores readable playback flags on swaps, records requested flags, and reports any setting it cannot verify.
+
+## Slide production
+
+Start with a named version. The bridge asks [Figma version history](https://developers.figma.com/docs/plugins/api/properties/figma-saveversionhistoryasync/) to save the file. If the editor refuses or returns no version ID, the batch stops before later commands. Figma may still be syncing recent edits. Restore a saved version from Figma's version history.
+
+```json
+[
+  {"op":"version","title":"Before launch edits"},
+  {"op":"locate","root":"31:7","x":320,"y":210,"tolerance":128,"where":{"type":"RECTANGLE"},"as":"hero"},
+  {"op":"update","id":"@hero","expect":{"name":"Hero"},"props":{"name":"Launch hero"}}
+]
+```
+
+Run `locate` alone to inspect ranked matches, pixel offsets and IDs first. Coordinates are the top left of each bounding box relative to the root, usually the focused slide. Use `"space":"page"` for canvas coordinates, `width` and `height` to refine the match, or `"deep":false` to restrict the search to children. The default radius is 128 px. Near ties and misses have no ID and cannot be used as an alias.
+
+Agent edits return `proofs` with local PNG paths, one per tracked slide at up to 1280 px. Proofs remain on this Mac in the helper's private `state/proofs` folder for up to seven days, subject to a 512 MiB budget. The panel previews the first 12. A rendering failure appears under `proofErrors` and does not mean the edit failed. Deleted slides cannot be rendered. Scripts should call `bridge.touch(node)` for each affected slide, before removing any nodes. Automatic script detection depends on page change events and can miss late events. Local panel edits show previews in the panel.
+
+For click-by-click reveals, `{"op":"build","id":"31:7","steps":["31:8",["31:9","31:10"]],"effect":"rise","duration":0.35}` inserts two progressive copies before the original. Steps accept a layer ID or a group of IDs. The default effect is fade. This uses [slide transitions](https://developers.figma.com/docs/plugins/api/SlideNode/) with Smart Animate and changes the slide count. The original remains the final step. Inspect auto-layout layers and video restarts in presentation mode.
+
+Use `{"op":"fileLink"}` or **File tools → Copy file link** to get a link when a file key is available. Figma controls access. The panel points to Share and opens the file browser for trash actions. No command sends invites or deletes files.
+
 
 ## Clipboard and VPNs
 

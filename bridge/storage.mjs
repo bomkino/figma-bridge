@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {stateDir} from './shared.mjs';
 
 export const retention = 15 * 60 * 1000;
-const directories = Object.fromEntries(['sessions','receipts','assets','history','media'].map(name=>{
+const directories = Object.fromEntries(['sessions','receipts','assets','history','media','proofs'].map(name=>{
   const dir=join(stateDir,name);
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   return [name,dir];
@@ -76,7 +76,7 @@ export function jobAssets(commands) {
     if (!assetIndex.has(id)) throw Error('Asset unavailable. Register the file with pitchdog asset.');
     size+=assetSize(id);
   }
-  if (ids.size>32 || size>12*1024*1024) throw Error('Choose up to 32 assets totaling at most 12 MiB');
+  if (ids.size>101 || size>48*1024*1024) throw Error('Choose up to 101 assets totaling at most 48 MiB');
   return [...ids];
 }
 
@@ -136,12 +136,44 @@ export function putMedia(stream,expected,pinned=new Set()) {
 }
 export function jobMedia(commands) {
   const ids=new Set();
-  for (const c of commands) if (c?.op==='media' && c.media!==undefined) {
-    if (typeof c.media!=='string' || !mediaIndex.has(c.media)) throw Error('Media unavailable. Upload it with pitchdog_media or pitchdog media.');
-    ids.add(c.media);
+  for (const c of commands) if (c?.op==='media') for (const id of [c.media,c.poster]) {
+    if (id===undefined || id===null) continue;
+    if (typeof id!=='string' || !mediaIndex.has(id)) throw Error('Media unavailable. Upload it with pitchdog_media or pitchdog media.');
+    ids.add(id);
   }
-  if (ids.size>6) throw Error('Place up to 6 media files per job');
+  if (ids.size>200) throw Error('Place up to 100 media files and their posters per job');
   return [...ids];
+}
+
+// Proofs are local, job-scoped PNGs. No filename or filesystem path comes from a panel.
+const proofIndex=new Map();
+let proofBytes=0;
+for (const name of fs.readdirSync(directories.proofs)) {
+  if (!/^[a-f0-9-]{36}-\d+\.png$/.test(name)) continue;
+  const path=join(directories.proofs,name),stat=fs.statSync(path);
+  proofIndex.set(path,{size:stat.size,time:stat.mtimeMs});proofBytes+=stat.size;
+}
+let nextTrim=0;
+export function trimProofs(incoming=0) {
+  const now=Date.now();
+  if (now<nextTrim && proofBytes+incoming<=512*1024*1024) return;
+  nextTrim=now+60000;
+  for (const [path,item] of [...proofIndex].sort((a,b)=>a[1].time-b[1].time)) {
+    if (now-item.time<7*86400000 && proofBytes+incoming<=512*1024*1024) break;
+    if (now-item.time<retention) break;
+    fs.rmSync(path,{force:true});proofIndex.delete(path);proofBytes-=item.size;
+  }
+}
+export function saveProof(job,index,data) {
+  if (typeof data!=='string' || data.length>11000000 || !/^[a-f0-9-]{36}$/.test(job) || !Number.isSafeInteger(index)) throw Error('Invalid slide proof');
+  const png=Buffer.from(data,'base64');
+  if (png.length<24 || png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a') throw Error('Expected a PNG proof');
+  trimProofs(png.length);
+  if (proofBytes+png.length>512*1024*1024) throw Error('Proof cache full. Earlier proofs remain available.');
+  const path=join(directories.proofs,job+'-'+index+'.png');
+  fs.writeFileSync(path,png,{mode:0o600,flag:'wx'});
+  proofIndex.set(path,{size:png.length,time:Date.now()});proofBytes+=png.length;
+  return path;
 }
 
 // Keep large results out of memory. A replay reads only the requested receipt.
