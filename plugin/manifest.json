@@ -6,7 +6,8 @@
   "ui": "ui.html",
   "editorType": [
     "figma",
-    "slides"
+    "slides",
+    "figjam"
   ],
   "documentAccess": "dynamic-page",
   "networkAccess": {

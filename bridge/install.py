@@ -40,7 +40,7 @@ if int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]
     raise SystemExit("Node.js 20 or later is required.")
 runtime.mkdir(parents=True, exist_ok=True)
 service_changed = False
-for item in ["shared.mjs", "storage.mjs", "server.mjs", "client.mjs"]:
+for item in ["shared.mjs", "storage.mjs", "server.mjs", "snapshot.mjs", "client.mjs"]:
     installed = runtime / "bridge" / item
     content = (source / "bridge" / item).read_bytes()
     if not installed.is_file() or installed.read_bytes() != content:

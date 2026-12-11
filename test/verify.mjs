@@ -1,3 +1,4 @@
+import './v4.mjs';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -49,7 +50,7 @@ function editorFixture(editorType,name,fetchPanel,initialKey) {
   doc.name=name;doc.appendChild(pg);pg.selection=[];pg.name='First page';
   if (editorType==='slides') pg.appendChild(row);
   function element(id) {
-    if (!els.has(id)) els.set(id,{value:'',hidden:false,disabled:false,replaceChildren(...nodes){this.rows=nodes;this.textContent=nodes.at(-1);},querySelector(){return element('button');},select(){selectedField=this;},focus(){}});
+    if (!els.has(id)) els.set(id,{value:'',hidden:false,disabled:false,appendChild(n){(this.rows ||= []).push(n);},replaceChildren(...nodes){this.rows=nodes;this.textContent=nodes.at(-1);},querySelector(){return element('button');},select(){selectedField=this;},focus(){}});
     return els.get(id);
   }
   let copyAllowed=true,clipboard="",selectedField=null;
@@ -60,7 +61,7 @@ function editorFixture(editorType,name,fetchPanel,initialKey) {
     createSlide:()=>{const slide=new Node('SLIDE');row.appendChild(slide);return slide;},
     getSlideGrid:()=>[row.children],commitUndo:()=>{undo++;},mixed:Symbol('mixed'),
     getNodeByIdAsync:async id=>{lookups++;if (gate) {const g=gate;gate=null;g.entered=true;await g.wait;}return nodes.get(id);},loadFontAsync:async f=>fonts.push(f),
-    clientStorage:{getAsync:async k=>storage.get(k),setAsync:async(k,v)=>storage.set(k,v)},
+    clientStorage:{keysAsync:async()=>[...storage.keys()],deleteAsync:async k=>storage.delete(k),getAsync:async k=>storage.get(k),setAsync:async(k,v)=>storage.set(k,v)},
     ui:{postMessage:data=>queueMicrotask(()=>win.onmessage({source:parent,data:{pluginMessage:data}})),resize(){}}
   };
   function create(type){const node=new Node(type);pg.appendChild(node);return node;}
@@ -172,7 +173,7 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     for (const version of ['2025-11-25','2025-03-26']) {
       const p=stdioPeer(env);peers.push(p);
       const init=await p.call('initialize',{protocolVersion:version});assert.equal(init.protocolVersion,version);
-      const list=await p.call('tools/list');assert.deepEqual(list.tools.map(t=>t.name).sort(),['pitchdog_edit','pitchdog_files','pitchdog_find','pitchdog_guide','pitchdog_jobs']);
+      const list=await p.call('tools/list');assert.deepEqual(list.tools.map(t=>t.name).sort(),['pitchdog_edit','pitchdog_files','pitchdog_find','pitchdog_guide','pitchdog_inspect','pitchdog_jobs']);
       const content=await p.call('tools/call',{name:'pitchdog_files',arguments:{verify:true}});
       const checked=JSON.parse(content.content[0].text).files;assert.equal(checked.length,4);assert.ok(checked.every(f=>f.verified));
     }
@@ -349,6 +350,36 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     el('review').open=false;el('review').ontoggle();
     await call({op:'delete',id:root});
   });
+  await t.test('two agent clients inspect explicit files and refuse duplicate targets or file-specific roots',async()=>{
+    const targets=files.slice(0,2).map(f=>f.id);
+    const inspect=(client,args)=>client.call('tools/call',{name:'pitchdog_inspect',arguments:args});
+    for (const client of peers) {
+      const r=await inspect(client,{files:targets,op:'handoff',options:{root:'$page',limit:2}});
+      assert.equal(r.isError,false);
+      assert.deepEqual(JSON.parse(r.content[0].text).files.map(f=>f.id),targets);
+    }
+    const partial=await inspect(peers[0],{files:[targets[0],'missing-target'],op:'handoff',options:{root:'$page',limit:0}});
+    assert.ok(partial.isError);const rows=JSON.parse(partial.content[0].text).files;assert.ok(rows[0].result);assert.match(rows[1].error,/disconnected/i);
+    assert.ok((await inspect(peers[0],{files:[targets[0],targets[0]],op:'handoff'})).isError);
+    assert.ok((await inspect(peers[0],{files:targets,op:'handoff',options:{root:'n:1'}})).isError);
+  });
+  await t.test('CLI snapshots span pages, compare offline by stable IDs, reject overwrites and enforce audit exit codes',async()=>{
+    const file=files[0].id;
+    const cli=(...args)=>new Promise((resolve,reject)=>execFile(process.execPath,[path.join(base,'bridge/client.mjs'),...args],{env},(err,out)=>err?reject(err):resolve(JSON.parse(out))));
+    const call=async commands=>(await control('/run',{file,commands})).data.results;
+    const [root]=await call([{op:'create',type:'FRAME'}]);
+    let last;
+    for (let i=0;i<3;i++) last=(await call(Array.from({length:75},()=>({op:'create',parent:root.id,type:'RECTANGLE'}))))[0];
+    const first=path.join(shortState,'first.json'),second=path.join(shortState,'second.json');
+    assert.equal((await cli('snapshot',file,root.id,first)).layers,226);
+    await assert.rejects(cli('snapshot',file,root.id,first));
+    await call([{op:'update',id:last.id,props:{name:'Changed'}}]);
+    await cli('snapshot',file,root.id,second);
+    const diff=await cli('diff',first,second);assert.deepEqual(diff.changed,[{id:last.id,name:'Changed',properties:[{field:'name',before:'RECTANGLE',after:'Changed'}]}]);
+    const options=JSON.stringify({root:root.id,rules:[{kind:'component',where:{name:'Changed'},key:'unavailable'}]});
+    await assert.rejects(cli('audit',file,options),err=>err.code===2);
+  });
+
   await t.test('clipboard mode keeps the command draft and separates the latest result',async()=>{
     const panel=fixtures[0], el=panel.element;
     const raw='[{"op":"context"}]';el('buffer').value=raw;

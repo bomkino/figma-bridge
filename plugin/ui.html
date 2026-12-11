@@ -77,6 +77,15 @@ select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1p
 .job-row {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0} #job-list {font-size:11px;overflow-wrap:anywhere;max-height:155px;overflow:auto} .job-row button {flex:none;min-height:24px;padding:2px 7px;font-size:11px}
 #job-filter {width:100%;margin:6px 0;letter-spacing:normal} #jobs-prev,#jobs-next {min-height:24px;font-size:11px} .job-row span {white-space:pre-line}
 #operations {margin-top:7px;gap:8px} #activity {font-size:11px;color:var(--muted);overflow-wrap:anywhere} #pause-file {flex:none;min-height:25px;font-size:11px}
+#pick {padding:12px}
+#pick p {margin:0 0 8px;font-weight:600}
+#review-images {display:flex;gap:6px}
+#review-images figure {margin:6px 0;min-width:0;flex:1}
+#review-images img {width:100%;max-height:140px;object-fit:contain}
+#review-images figcaption,#watch-label {font-size:11px;color:var(--muted)}
+#review-links {display:flex;flex-wrap:wrap;gap:4px}
+#watch-label {display:block;margin-top:10px}
+#watch-label input {vertical-align:middle}
 </style>
 <main id="panel">
 <header>
@@ -92,7 +101,10 @@ select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1p
 </section>
 <div class="actions" id="controls" hidden><button class="primary" id="target" disabled>Copy target</button><button id="check" disabled>Test connection</button><button id="toggle" class="subtle">Disconnect</button></div>
 <div id="operations" class="row" hidden><span id="activity" role="status"></span><button id="pause-file">Pause edits</button></div>
+<section class="card" id="pick" hidden aria-live="polite"><p id="pick-prompt"></p>
+<button class="primary" id="pick-ok">Use current selection</button> <button id="pick-cancel">Cancel</button></section>
 <details id="job-drawer" hidden><summary>Job history</summary><input id="job-filter" aria-label="Filter job history" placeholder="Filter by task, agent or outcome"><div id="job-list" aria-live="polite"></div><div class="row"><button id="jobs-prev">Previous</button><button id="jobs-next">Next</button></div></details>
+<label id="watch-label"><input type="checkbox" id="watch-page"> Record changes on this page</label>
 <p id="message" aria-live="polite" hidden></p>
 <div id="target-manual" hidden><label for="target-text">Select and copy this target</label><textarea id="target-text" readonly></textarea></div>
 <form id="pair" hidden><label for="code">Pair this Mac</label><div class="row"><input id="code" placeholder="8-digit code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required><button class="primary">Pair</button></div><p id="hint">Your agent can approve this file. For a code, open Pair Figma.command.</p></form>
@@ -100,6 +112,7 @@ select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1p
 <details id="review" hidden><summary>Review bulk edits</summary>
   <div id="review-body"><select id="review-choice" aria-label="Bulk edit to review" hidden></select>
   <p id="review-count"></p><pre id="review-diffs" aria-label="Before and after values"></pre>
+  <div id="review-images"></div><div id="review-links"></div>
   <div id="review-actions" hidden><button id="previous">Previous</button><button id="next">Next</button><button id="review-do" class="primary"></button></div>
   <p id="review-message" role="status" hidden></p></div>
 </details>
@@ -166,7 +179,7 @@ function showMeta(value) {
   el('file').textContent=value.name;
   el('file').title=value.name;
   el('page').textContent=value.page;
-  el('editor').textContent=value.editor==='slides'?'Figma Slides':'Figma Design';
+  el('editor').textContent=({slides:'Figma Slides',figjam:'FigJam',figma:'Figma Design'})[value.editor] || value.editor;
 }
 async function api(path, data, timeout=6000) {
   const controller=new AbortController();
@@ -266,7 +279,31 @@ async function refreshJobs() {
       } else {
         button.textContent='Copy ID';button.onclick=()=>message(copyText(job.id,button)?'Job ID copied.':job.id);
       }
-      row.appendChild(button);return row;
+      row.appendChild(button);
+      const details=job.review;
+      if (details) {
+        for (const id of details.receipts) {
+          const open=document.createElement('button');
+          open.textContent='Review edit';
+          open.onclick=async ()=>{
+            el('review').hidden=false;el('review').open=true;reviewOffset=0;
+            await refreshReview();
+            el('review-choice').value=id;
+            if (el('review-choice').value!==id) {reviewMessage('This receipt has expired or belonged to an earlier panel.');return;}
+            await loadReviewPage();
+          };
+          row.appendChild(open);
+        }
+        const ids=details.layers.filter(n=>n.op!=='delete').map(n=>n.id);
+        if (ids.length) {
+          const reveal=document.createElement('button');
+          reveal.textContent='Show layers';
+          reveal.onclick=async ()=>{const r=await canvas([{op:'reveal',ids}]);message(r.ok?'Selected '+ids.length+' affected layers.':r.error);};
+          row.appendChild(reveal);
+        }
+        if (details.opaque) label.textContent+='\nNative script · touched layers untracked';
+      }
+      return row;
     });
     el('job-list').replaceChildren(...rows);
     if (!rows.length) el('job-list').textContent='No recent jobs in this file.';
@@ -455,7 +492,7 @@ function reviewMessage(text) {
 }
 function clearReviewed() {
   reviewed=null;
-  el('review-diffs').textContent='';
+  el('review-diffs').textContent='';el('review-images').replaceChildren();el('review-links').replaceChildren();
   el('review-actions').hidden=true;
   el('review-count').textContent='';
 }
@@ -492,7 +529,7 @@ async function loadReviewPage() {
   const revision=++reviewRevision, id=el('review-choice').value, offset=reviewOffset;
   clearReviewed();
   if (!id) return;
-  const result=await canvas([{op:'inspectPlan',id,offset,limit:reviewPageSize}]);
+  const result=await canvas([{op:'inspectPlan',id,offset,limit:reviewPageSize,visual:true}]);
   if (revision!==reviewRevision || !el('review').open) return;
   if (!result.ok) {reviewMessage(result.error);return;}
   const plan=result.results[0];
@@ -500,6 +537,29 @@ async function loadReviewPage() {
   el('review-diffs').textContent=plan.changes.map(c=>
     (c.name || c.id)+(c.name?'  ·  '+c.id:'')+'\nBefore  '+valueText(plan.property,c.before)+'\nAfter   '+valueText(plan.property,c.after)
   ).join('\n\n');
+  for (const change of plan.changes) {
+    const button=document.createElement('button');
+    button.textContent='Show '+(change.name || change.id);
+    button.onclick=async ()=>{const r=await canvas([{op:'reveal',ids:[change.id]}]);if (!r.ok) reviewMessage(r.error);};
+    el('review-links').appendChild(button);
+    if (!change.restored && ['applied','partiallyReverted'].includes(plan.state)) {
+      const revert=document.createElement('button');revert.textContent='Revert '+(change.name || change.id);
+      revert.onclick=async ()=>{
+        revert.disabled=true;
+        const r=await canvas([{op:'revert',id:plan.id,ids:[change.id]}]);
+        await refreshReview();if (!r.ok || r.results[0].warning) reviewMessage(r.error || r.results[0].warning);
+      };
+      el('review-links').appendChild(revert);
+    }
+  }
+  if (plan.visual) for (const stage of ['before','after']) {
+    const item=plan.visual[stage];if (!item) continue;
+    const figure=document.createElement('figure'),label=document.createElement('figcaption');
+    label.textContent=stage==='before'?'Before':'After';figure.appendChild(label);
+    if (item.png) {const img=document.createElement('img');img.alt=label.textContent+' bulk edit';img.src='data:image/png;base64,'+item.png;figure.appendChild(img);}
+    else label.textContent+=' · '+item.error;
+    el('review-images').appendChild(figure);
+  }
   el('review-count').textContent=plan.changed?
     (offset+1)+'–'+(offset+plan.changes.length)+' of '+plan.changed+' changed layers':'No values to change';
   el('review-actions').hidden=false;
@@ -507,9 +567,9 @@ async function loadReviewPage() {
   el('next').hidden=plan.changed<=reviewPageSize;
   el('previous').disabled=offset===0;
   el('next').disabled=offset+plan.changes.length>=plan.changed;
-  el('review-do').hidden=!plan.changed || !['planned','applied'].includes(plan.state);
+  el('review-do').hidden=!plan.changed || !['planned','applied','partiallyReverted'].includes(plan.state);
   el('review-do').disabled=reviewBusy;
-  el('review-do').textContent=(plan.state==='planned'?'Apply to ':'Revert ')+plan.changed+' layer'+(plan.changed===1?'':'s');
+  el('review-do').textContent=plan.state==='partiallyReverted'?'Revert remaining layers':(plan.state==='planned'?'Apply to ':'Revert ')+plan.changed+' layer'+(plan.changed===1?'':'s');
   reviewMessage('');
 }
 el('review').ontoggle=()=>{reviewOffset=0;return refreshReview();};
@@ -518,14 +578,14 @@ el('previous').onclick=()=>{reviewOffset=Math.max(0,reviewOffset-reviewPageSize)
 el('next').onclick=()=>{reviewOffset+=reviewPageSize;return loadReviewPage();};
 el('review-do').onclick=async ()=>{
   const plan=reviewed;
-  if (!plan || reviewBusy || !['planned','applied'].includes(plan.state)) return;
+  if (!plan || reviewBusy || !['planned','applied','partiallyReverted'].includes(plan.state)) return;
   reviewBusy=true;
   el('review-do').disabled=true;
   try {
     const op=plan.state==='planned'?'apply':'revert';
     const result=await canvas([{op,id:plan.id,expectCount:plan.changed}]);
     await refreshReview();
-    if (!result.ok) reviewMessage(result.error);
+    if (!result.ok || result.results[0].warning) reviewMessage(result.error || result.results[0].warning);
   } finally {
     reviewBusy=false;
     el('review-do').disabled=false;
@@ -535,7 +595,7 @@ let lastEdit=null, expiryTimer=null;
 function showActivity(action) {
   el('review').hidden=false;
   if (el('review').open && !reviewBusy) void refreshReview();
-  if (action.state==='partial' && lastEdit && lastEdit.id===action.id) {el('history').hidden=true;lastEdit=null;}
+  if (['partial','partiallyReverted'].includes(action.state) && lastEdit && lastEdit.id===action.id) {el('history').hidden=true;lastEdit=null;}
   if (!['applied','reverted'].includes(action.state)) return;
   if (action.state==='reverted' && lastEdit && action.id!==lastEdit.id) return;
   if (!action.count) return;
@@ -557,13 +617,24 @@ el('revert').onclick=async ()=>{
     else message();
   } finally {if (lastEdit===target) el('revert').disabled=false;}
 };
+let pick=null,pickTimer;
+el('pick-ok').onclick=()=>{if (pick) post({type:'answerSelection',id:pick.id,accept:true});};
+el('pick-cancel').onclick=()=>{if (pick) post({type:'answerSelection',id:pick.id,accept:false});};
+el('watch-page').onchange=()=>post({type:'watchPage',enabled:el('watch-page').checked});
 window.onmessage=event=>{
   if (!event.data || !event.data.pluginMessage) return;
   if (event.source && event.source!==parent && event.source!==window.top && event.origin!=='https://www.figma.com' && event.origin!=='https://figma.com') return;
   const m=event.data.pluginMessage;
+  if (m.type==='pick') {
+    clearTimeout(pickTimer);pick=m.ticket;
+    el('pick').hidden=pick.state!=='waiting';
+    el('pick-prompt').textContent=m.error || pick.prompt;
+    pickTimer=setTimeout(()=>{el('pick').hidden=true;},Math.max(0,pick.expires-Date.now()));
+  }
+  if (m.type==='watchStatus') {el('watch-page').checked=m.active;if (m.error) message(m.error);}
   if (m.type==='bulkActivity') showActivity(m);
   if (m.type==='meta') showMeta(m.meta);
   if (m.type==='result' && pending.has(m.request)) {pending.get(m.request)(m.result);pending.delete(m.request);}
 };
-if (boot) {showMeta(boot.meta);key=boot.key;start();} else {status('Offline');message('Reopen pitch.dog bridge to load this file.');}
+if (boot) {el('review').hidden=!boot.saved;showMeta(boot.meta);key=boot.key;start();} else {status('Offline');message('Reopen pitch.dog bridge to load this file.');}
 </script>

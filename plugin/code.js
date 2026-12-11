@@ -3,6 +3,7 @@
 const methods = {
   FRAME: 'createFrame', RECTANGLE: 'createRectangle', ELLIPSE: 'createEllipse',
   LINE: 'createLine', POLYGON: 'createPolygon', STAR: 'createStar', TEXT: 'createText',
+  STICKY:'createSticky', SHAPE_WITH_TEXT:'createShapeWithText', CONNECTOR:'createConnector',
   COMPONENT: 'createComponent', SECTION: 'createSection', PAGE: 'createPage',
   SLIDE: 'createSlide', SLIDE_ROW: 'createSlideRow', VECTOR: 'createVector'
 };
@@ -20,7 +21,7 @@ const readable = new Set(Array.from(writable).concat(['id','type','width','heigh
 function assert(condition, message) { if (!condition) throw Error(message); }
 function summary(n) { return {id:n.id, type:n.type, name:n.name}; }
 function meta() { let fileKey=null;try {fileKey=figma.fileKey || null;} catch {}
-  return {name:figma.root.name, editor:figma.editorType, page:figma.currentPage.name,fileKey}; }
+  return {name:figma.root.name, editor:figma.editorType, page:figma.currentPage.name,version:'4.0.0',fileKey}; }
 function integer(val, fallback, min, max) {
   if (val === undefined) return fallback;
   assert(Number.isInteger(val) && val >= min && val <= max, 'Expected an integer between ' + min + ' and ' + max);
@@ -227,6 +228,304 @@ function sampleValue(value) {
   if (typeof value==='string' && value.length>100) return value.slice(0,97)+'…';
   return value;
 }
+// Durable guard data stays on this installation. Keys include the exact Figma file key.
+const receiptDays = 7 * 24 * 60 * 60 * 1000;
+const savedReceipts = new Map();
+function receiptKey(p) {
+  return ['pitchdog4', p.createdAt, encodeURIComponent(meta().fileKey), p.id].join('|');
+}
+async function receiptKeys() {
+  const storage = figma.clientStorage;
+  const keys = (await storage.keysAsync()).filter(k => k.startsWith('pitchdog4|'));
+  keys.sort((a,b) => Number(b.split('|')[1]) - Number(a.split('|')[1]) || a.localeCompare(b));
+  const kept = [];
+  for (const key of keys) {
+    if (kept.length < 32 && Number(key.split('|')[1]) + receiptDays > Date.now()) kept.push(key);
+    else await storage.deleteAsync(key);
+  }
+  return kept;
+}
+async function restoreReceipts() {
+  const fileKey = meta().fileKey;
+  if (!fileKey) return;
+  for (const key of await receiptKeys()) {
+    if (key.split('|')[2] !== encodeURIComponent(fileKey)) continue;
+    const item = await figma.clientStorage.getAsync(key);
+    if (item && item.fileKey === fileKey && item.until > Date.now()) savedReceipts.set(item.id,item);
+  }
+}
+async function storeReceipt(p) {
+  const fileKey = meta().fileKey;
+  if (!fileKey) return 'Session only. Figma did not supply a file key.';
+  const item = {
+    fileKey, id:p.id, createdAt:p.createdAt, until:p.createdAt + receiptDays,
+    property:p.property, rootId:p.root.id, rootName:p.rootName, state:p.state,
+    matched:p.matched, visual:p.visual, changes:p.changed.map(e => ({
+      id:e.id, parent:e.parent, name:e.node.removed ? null : e.node.name,
+      before:e.before, after:e.after, applied:e.applied, undone:!!e.undone
+    }))
+  };
+  // Bound each record and the shared store. Screenshots are optional before sacrificing guard data.
+  const bytes = value => encodeURIComponent(JSON.stringify(value)).replace(/%[0-9A-F]{2}/g,'x').length;
+  let warning;
+  try {
+    if (bytes(item) > 96*1024 && item.visual) {delete item.visual;warning='Saved layer values. Images stay in this panel.';}
+    if (bytes(item) > 96*1024) return 'Session only. Layer values exceed the 96 KiB receipt limit.';
+    await figma.clientStorage.setAsync(receiptKey(p),item);
+    const kept = await receiptKeys();
+    if (!kept.includes(receiptKey(p))) return 'Session only. The receipt retention window has closed.';
+    const keepSet = new Set(kept);
+    for (const [id,old] of savedReceipts) if (!keepSet.has(receiptKey(old))) savedReceipts.delete(id);
+    savedReceipts.set(item.id,item);
+    p.until=item.until;
+    return warning;
+  } catch (error) {return 'Session only. Receipt storage unavailable: '+String(error.message || error);}
+}
+function receiptHistory() {
+  forgetExpired();
+  const all = new Map();
+  for (const [id,p] of savedReceipts) {
+    if (p.until <= Date.now()) {savedReceipts.delete(id);continue;}
+    all.set(id,{id,createdAt:p.createdAt,state:p.state,rootName:p.rootName,property:p.property,
+      matched:p.matched,changed:p.changes.length,expiresAt:p.until});
+  }
+  for (const [id,p] of previews) all.set(id,previewInfo(p));
+  return Array.from(all.values()).sort((a,b)=>b.createdAt-a.createdAt);
+}
+async function hydrateReceipt(id,refs) {
+  const existing=previews.get(id);
+  if (existing && existing.until>Date.now()) return existing;
+  const saved=savedReceipts.get(id);
+  assert(saved && saved.fileKey===meta().fileKey && saved.until>Date.now(),'Unknown or expired preview in this file');
+  const root=await figma.getNodeByIdAsync(saved.rootId);
+  assert(root && !root.removed,'The receipt root was removed');
+  const changed=await Promise.all(saved.changes.map(async e=>{
+    const node=await figma.getNodeByIdAsync(e.id);
+    return Object.assign({},e,{node:node || {removed:true}});
+  }));
+  return Object.assign({},saved,{root,changed,entries:[],matched:saved.matched});
+}
+async function thumbnail(node) {
+  try {
+    assert(node.type!=='PAGE' && typeof node.exportAsync==='function','Choose a frame, slide or other exportable layer for images.');
+    const bytes=await node.exportAsync({format:'PNG',constraint:{type:'SCALE',value:Math.min(1,320/Math.max(1,node.width,node.height))}});
+    assert(bytes.length<=64000,'Preview image exceeds 64 KB.');
+    return {png:figma.base64Encode(bytes)};
+  } catch(error) {return {error:String(error.message || error)};}
+}
+async function revealLayers(ids,refs) {
+  assert(Array.isArray(ids) && ids.length>0 && ids.length<=100,'Choose 1–100 layer IDs to reveal');
+  const nodes=await Promise.all(ids.map(id=>lookup(id,refs)));
+  function pageOf(node) {
+    for (let n=node;n;n=n.parent) if (n.type==='PAGE') return n;
+  }
+  const page=pageOf(nodes[0]);
+  assert(page && nodes.every(n=>pageOf(n).id===page.id && n.type!=='PAGE'),'Choose layers on one page');
+  if (figma.currentPage.id!==page.id) await figma.setCurrentPageAsync(page);
+  figma.currentPage.selection=nodes;
+  figma.viewport.scrollAndZoomIntoView(nodes);
+  return nodes.map(summary);
+}
+
+// Read one scoped snapshot, keeping the response bounded independently of file size.
+async function reviewRoot(ref,refs) {
+  if (ref==='$selection' || ref===undefined) {
+    const nodes=figma.currentPage.selection;
+    assert(nodes.length===1,'Select exactly one layer or supply a root ID.');
+    return nodes[0];
+  }
+  return scope(ref,refs);
+}
+function walkReview(root,visit) {
+  let index=0;
+  visit(root,index++);
+  if ('children' in root) scan(root,{},node=>visit(node,index++),false);
+  return index;
+}
+function tokenIds(node,field) {
+  const bound=node.boundVariables && node.boundVariables[field];
+  const refs=(Array.isArray(bound)?bound:[bound]).filter(Boolean);
+  return refs.map(ref=>ref.id).filter(Boolean);
+}
+async function componentIdentity(node) {
+  if (node.type!=='INSTANCE') return null;
+  const main=await node.getMainComponentAsync();
+  return main ? {id:main.id,key:main.key,name:main.name} : null;
+}
+async function handoff(c,refs) {
+  const root=await reviewRoot(c.root,refs);
+  const limit=integer(c.limit,40,0,200), offset=integer(c.offset,0,0,20000);
+  const nodes=[], types=Object.create(null);
+  const total=walkReview(root,(node,i)=>{
+    types[node.type]=(types[node.type] || 0)+1;
+    if (i>=offset && nodes.length<limit) nodes.push(node);
+  });
+  const layers=await Promise.all(nodes.map(async node=>{
+    const item=Object.assign(summary(node),{parent:node.parent && node.parent.id});
+    if (Number.isFinite(node.width)) item.bounds=[node.x,node.y,node.width,node.height];
+    if (node.type==='TEXT') {item.text=node.characters.slice(0,240);if (node.characters.length>240) item.textTruncated=true;}
+    if (node.layoutMode && node.layoutMode!=='NONE') item.layout=node.layoutMode;
+    if (node.type==='INSTANCE') item.component=await componentIdentity(node);
+    if (node.boundVariables) {
+      const tokens=Object.create(null);
+      for (const field of Object.keys(node.boundVariables)) {
+        const ids=tokenIds(node,field);
+        if (ids.length) tokens[field]=ids;
+      }
+      if (Object.keys(tokens).length) item.tokens=tokens;
+    }
+    return item;
+  }));
+  return {file:meta(),root:summary(root),total,types,offset,next:offset+layers.length<total && limit?offset+layers.length:null,layers};
+}
+async function catalog(c,refs) {
+  const limit=integer(c.limit,20,0,100), offset=integer(c.offset,0,0,20000);
+  const query=String(c.search || '').toLowerCase(), items=[];
+  const kind=c.kind || 'variable';
+  assert(['variable','collection','component'].includes(kind),'Choose variable, collection or component');
+  let total=0;
+  function add(value) {
+    if (!value.name.toLowerCase().includes(query)) return;
+    if (total++>=offset && items.length<limit) items.push(value);
+  }
+  if (kind==='component') {
+    const root=await reviewRoot(c.root || '$page',refs);
+    walkReview(root,n=>{if (n.type==='COMPONENT' || n.type==='COMPONENT_SET') add(Object.assign(summary(n),{key:n.key}));});
+  } else {
+    assert(figma.variables,'This editor does not expose local variables');
+    if (kind==='variable') {
+      const values=await figma.variables.getLocalVariablesAsync();
+      for (const v of values) add({id:v.id,key:v.key,name:v.name,type:v.resolvedType,collectionId:v.variableCollectionId});
+    } else {
+      const collections=await figma.variables.getLocalVariableCollectionsAsync();
+      for (const v of collections) add({id:v.id,key:v.key,name:v.name,modes:v.modes,defaultModeId:v.defaultModeId});
+    }
+  }
+  return {kind,total,offset,items};
+}
+function auditRule(rule) {
+  assert(object(rule),'Each rule must be an object');
+  checkFilter(rule.where || {});
+  const needed={solidFillToken:[],binding:['field'],component:['key'],mode:['collectionId','modeId']};
+  assert(Object.prototype.hasOwnProperty.call(needed,rule.kind),'Unknown audit rule');
+  for (const k of needed[rule.kind]) assert(typeof rule[k]==='string' && rule[k].length,'Missing audit rule field '+k);
+  if (rule.variableId!==undefined) assert(typeof rule.variableId==='string' && rule.variableId,'Invalid variable ID');
+}
+async function audit(c,refs) {
+  const root=await reviewRoot(c.root,refs);
+  const rules=c.rules || [{kind:'solidFillToken'}];
+  assert(Array.isArray(rules) && rules.length && rules.length<=16,'Choose 1–16 audit rules');
+  rules.forEach(auditRule);
+  const offset=integer(c.offset,0,0,320016), limit=integer(c.limit,20,0,200);
+  const checks=rules.map((r,index)=>({index,kind:r.kind,matched:0,failed:0})), findings=[];
+  let total=0;
+  function finding(i,node,actual) {
+    checks[i].failed++;
+    if (total++>=offset && findings.length<limit) findings.push({rule:i,node:summary(node),actual});
+  }
+  const candidates=[];
+  const visited=walkReview(root,node=>{
+    for (let i=0;i<rules.length;i++) {
+      const rule=rules[i];
+      if (!matches(node,rule.where || {})) continue;
+      if (rule.kind==='solidFillToken') {
+        if (!('fills' in node)) continue;
+        const paints=node.fills;
+        if (paints===figma.mixed) {checks[i].matched++;finding(i,node,'mixed fills');continue;}
+        const solids=Array.isArray(paints)?paints.filter(p=>p.type==='SOLID' && p.visible!==false):[];
+        if (!solids.length) continue;
+        checks[i].matched++;
+        if (!solids.every(p=>p.boundVariables && p.boundVariables.color &&
+            (!rule.variableId || p.boundVariables.color.id===rule.variableId))) finding(i,node,'missing or different fill token');
+      } else {
+        checks[i].matched++;
+        if (rule.kind==='component') {
+          if (node.type==='INSTANCE') candidates.push({i,node});
+          else finding(i,node,node.type);
+        } else if (rule.kind==='binding') {
+          const ids=tokenIds(node,rule.field);
+          if (!(rule.variableId?ids.includes(rule.variableId):ids.length)) finding(i,node,ids);
+        } else {
+          const mode=node.resolvedVariableModes && node.resolvedVariableModes[rule.collectionId];
+          if (mode!==rule.modeId) finding(i,node,mode || null);
+        }
+      }
+    }
+  });
+  // Resolve each instance once, in bounded groups. Report in deterministic traversal order within this phase.
+  const keys=new Map();
+  for (let n=0;n<candidates.length;n+=32) {
+    const group=candidates.slice(n,n+32);
+    for (const {node} of group) if (!keys.has(node.id)) keys.set(node.id,componentIdentity(node));
+    const identities=await Promise.all(group.map(({node})=>keys.get(node.id)));
+    group.forEach(({i,node},j)=>{
+      const actual=identities[j];
+      if (!actual || actual.key!==rules[i].key) finding(i,node,actual && actual.key);
+    });
+  }
+  return {root:summary(root),visited,passed:checks.every(r=>r.matched>0 && !r.failed),
+    checks,total,offset,findings,next:limit && offset+findings.length<total?offset+findings.length:null};
+}
+let selectionTicket=null;
+function selectionRequest(c) {
+  if (selectionTicket && selectionTicket.state==='waiting' && selectionTicket.expires<=Date.now()) selectionTicket.state='expired';
+  if (c.op==='selectionStatus') {
+    assert(selectionTicket && selectionTicket.id===c.id,'Unknown selection request in this panel');
+    return selectionTicket;
+  }
+  assert(!selectionTicket || selectionTicket.state!=='waiting','A selection request is already waiting');
+  assert(typeof c.prompt==='string' && c.prompt.trim() && c.prompt.length<=240,'Supply a short selection prompt');
+  selectionTicket={id:'pick-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),
+    prompt:c.prompt,state:'waiting',expires:Date.now()+120000};
+  figma.ui.postMessage({type:'pick',ticket:selectionTicket});
+  return selectionTicket;
+}
+function answerSelection(msg) {
+  if (!selectionTicket || selectionTicket.id!==msg.id || selectionTicket.state!=='waiting') return;
+  if (Date.now()>=selectionTicket.expires) selectionTicket.state='expired';
+  else if (!msg.accept) selectionTicket.state='cancelled';
+  else {
+    const nodes=figma.currentPage.selection;
+    if (!nodes.length || nodes.length>100) {figma.ui.postMessage({type:'pick',ticket:selectionTicket,error:'Select 1–100 layers first.'});return;}
+    selectionTicket.page=summary(figma.currentPage);
+    selectionTicket.layers=nodes.map(summary);
+    selectionTicket.state='confirmed';
+  }
+  figma.ui.postMessage({type:'pick',ticket:selectionTicket});
+}
+// A cursor belongs to exactly one observation interval on one page.
+let watch=null;
+function stopWatch() {
+  if (watch) {watch.page.off('nodechange',watch.listener);watch=null;}
+}
+function startWatch() {
+  stopWatch();
+  const page=figma.currentPage;
+  assert(typeof page.on==='function','This editor does not expose page change events.');
+  const stream={id:'watch-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),
+    page,events:[],cursor:0};
+  stream.listener=event=>{
+    for (const change of event.nodeChanges) {
+      stream.events.push({cursor:++stream.cursor,id:change.id || (change.node && change.node.id),kind:change.type,
+        properties:change.properties || []});
+    }
+    if (stream.events.length>256) stream.events=stream.events.slice(-256);
+  };
+  page.on('nodechange',stream.listener);
+  watch=stream;
+}
+function changeFeed(c) {
+  if (!watch) return {active:false};
+  const after=integer(c.after,0,0,Number.MAX_SAFE_INTEGER);
+  if (c.stream!==undefined) assert(c.stream===watch.id,'Observation restarted. Read the new stream from its beginning.');
+  assert(!after || c.stream===watch.id,'A cursor requires its stream ID');
+  assert(after<=watch.cursor,'Cursor is beyond this stream');
+  const first=watch.events.length?watch.events[0].cursor:1;
+  const events=watch.events.filter(e=>e.cursor>after).slice(0,integer(c.limit,50,1,256));
+  return {active:true,stream:watch.id,page:summary(watch.page),gap:after<first-1,events,
+    next:events.length?events[events.length-1].cursor:after,latest:watch.cursor};
+}
+
 function forgetExpired() {
   for (const [id,p] of previews) if (p.until<Date.now()) previews.delete(id);
 }
@@ -252,33 +551,44 @@ async function planEdit(c,refs) {
     }
   },true);
   forgetExpired();
-  if (previews.size>=16) {
-    const oldestDisposable=Array.from(previews.values()).find(item=>item.state!=='applied');
-    previews.delete(oldestDisposable ? oldestDisposable.id : previews.keys().next().value);
-  }
   const id='edit-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-  const p={id,createdAt:Date.now(),property,root,rootName:root.name,where:c.where,entries,changed,state:'planned',until:Date.now()+previewTTL};
-  previews.set(id,p);
+  const p={id,createdAt:Date.now(),property,root,rootName:root.name,where:c.where,entries,matched:entries.length,changed,state:'planned',until:Date.now()+previewTTL};
+  if (c.visual===true) p.visual={before:await thumbnail(root)};
+  rememberPreview(p);
   announceEdit(p);
   return {id,state:p.state,property,root:summary(root),matched:entries.length,changed:changed.length,skippedInstances:counts.skippedInstances,
     sample:changed.slice(0,3).map(e=>({id:e.id,before:sampleValue(e.before),after:sampleValue(e.after)}))};
 }
-function previewById(id,refs) {
+function rememberPreview(p) {
+  if (!previews.has(p.id) && previews.size>=16) {
+    const oldestDisposable=Array.from(previews.values()).find(item=>item.state!=='applied');
+    previews.delete(oldestDisposable ? oldestDisposable.id : previews.keys().next().value);
+  }
+  previews.set(p.id,p);
+}
+async function previewById(id,refs) {
   forgetExpired();
   const resolved=typeof id==='string' && id[0]==='@' ? refs.aliases.get(id.slice(1)) : id;
-  const p=previews.get(resolved);
-  assert(p,'Unknown or expired preview in this file');
-  return p;
+  return hydrateReceipt(resolved,refs);
 }
 function previewInfo(p) {
-  return {id:p.id,createdAt:p.createdAt,state:p.state,rootName:p.rootName,property:p.property,matched:p.entries.length,changed:p.changed.length,expiresAt:p.until};
+  return {id:p.id,createdAt:p.createdAt,state:p.state,rootName:p.rootName,property:p.property,matched:p.matched,changed:p.changed.length,expiresAt:p.until};
 }
-function inspectPreview(c,refs) {
-  const p=previewById(c.id,refs), offset=integer(c.offset,0,0,maxMatches),limit=integer(c.limit,25,1,100);
-  return Object.assign(previewInfo(p),{offset,changes:p.changed.slice(offset,offset+limit).map(e=>({id:e.id,name:e.node.removed?null:e.node.name,before:e.before,after:e.after}))});
+async function inspectPreview(c,refs) {
+  const id=typeof c.id==='string' && c.id[0]==='@'?refs.aliases.get(c.id.slice(1)):c.id;
+  const offset=integer(c.offset,0,0,maxMatches),limit=integer(c.limit,25,1,100);
+  const saved=savedReceipts.get(id);
+  if (!previews.has(id) && saved && saved.until>Date.now()) {
+    // Review remains available even when a collaborator has deleted the original layers.
+    return {id,state:saved.state,rootName:saved.rootName,property:saved.property,matched:saved.matched,
+      changed:saved.changes.length,createdAt:saved.createdAt,expiresAt:saved.until,offset,visual:c.visual?saved.visual:undefined,
+      changes:saved.changes.slice(offset,offset+limit).map(e=>({id:e.id,name:e.name,before:e.before,after:e.after,restored:e.undone}))};
+  }
+  const p=await previewById(c.id,refs);
+  return Object.assign(previewInfo(p),{visual:c.visual?p.visual:undefined,offset,changes:p.changed.slice(offset,offset+limit).map(e=>({id:e.id,name:e.node.removed?null:e.node.name,before:e.before,after:e.after,restored:!!e.undone}))});
 }
 function conflict(entry) { throw Error('Conflict on '+entry.id+'. Canvas values or placement changed. Inspect the file before retrying.'); }
-function validateTargets(p,forward) {
+function validateTargets(p,forward,targets) {
   assert(!p.root.removed,'The preview root was removed');
   for(let ancestor=p.root;ancestor && ancestor.type!=='DOCUMENT';ancestor=ancestor.parent)
     assert(ancestor.type!=='INSTANCE','The preview root moved inside an instance');
@@ -287,7 +597,7 @@ function validateTargets(p,forward) {
     scan(p.root,p.where,node=>seen.add(node.id),true);
     assert(seen.size===p.entries.length && p.entries.every(e=>seen.has(e.id)),'Conflict: the set of matching layers changed. Create a fresh preview.');
   }
-  for (const entry of forward?p.entries:p.changed) {
+  for (const entry of forward?p.entries:targets) {
     const node=entry.node;
     if (node.removed || !node.parent || node.parent.id!==entry.parent) conflict(entry);
     if (!forward) {
@@ -303,20 +613,37 @@ function announceEdit(p) {
   figma.ui.postMessage({type:'bulkActivity',id:p.id,rootName:p.rootName,property:p.property,state:p.state,count:p.changed.length,until:p.until});
 }
 async function finishEdit(c,refs) {
-  const p=previewById(c.id,refs), id=p.id, forward=c.op==='apply';
+  const p=await previewById(c.id,refs), id=p.id, forward=c.op==='apply';
   const complete=forward?'applied':'reverted', required=forward?'planned':'applied';
   if (c.expectCount!==undefined) assert(c.expectCount===p.changed.length,'Expected changed layer count differs from the preview');
-  if (p.state===complete) return {id,state:complete,changed:p.changed.length,repeated:true};
-  assert(p.state===required,'Preview is '+p.state);
-  if (p.property==='replaceText') {
-    await Promise.all(p.changed.map(e=>loadFonts(e.node,{characters:true})));
-    for (const entry of p.changed) uniformText(entry.node);
+  let targets=p.changed;
+  if (c.ids!==undefined) {
+    assert(!forward && Array.isArray(c.ids) && c.ids.length>0 && c.ids.length<=maxMatches,'Choose layer IDs for a revert');
+    const ids=new Set(c.ids);
+    targets=targets.filter(e=>ids.has(e.id));
+    assert(targets.length===ids.size,'A selected layer is outside this receipt');
   }
-  // No await between the last preflight read and the final assignment.
-  validateTargets(p,forward);
+  if (p.state===complete) return {id,state:complete,changed:p.changed.length,repeated:true};
+  assert(p.state===required || (!forward && p.state==='partiallyReverted'),'Preview is '+p.state);
+  if (!forward) {
+    targets=targets.filter(e=>!e.undone);
+    if (!targets.length && p.changed.length) return {id,state:p.state,changed:0,repeated:true};
+  }
+  if (p.property==='replaceText') {
+    await Promise.all(targets.map(e=>loadFonts(e.node,{characters:true})));
+    for (const entry of targets) {assert(!entry.node.removed,'A target was removed');uniformText(entry.node);}
+  }
+  // Retire an older on-disk revert before mutation. A terminated VM cannot replay that obsolete state.
+  const previous=savedReceipts.get(p.id);
+  if (previous) {
+    validateTargets(p,forward,targets);
+    await figma.clientStorage.setAsync(receiptKey(p),Object.assign({},previous,{state:'interrupted'}));
+    rememberPreview(p);
+  }
   const touched=[];
   try {
-    for (const e of p.changed) {
+    validateTargets(p,forward,targets);
+    for (const e of targets) {
       touched.push(e);
       writeValue(e.node,p.property,forward?e.after:e.before);
       const actual=propertyValue(e.node,p.property);
@@ -332,14 +659,18 @@ async function finishEdit(c,refs) {
         if (!equivalent(p.property,propertyValue(e.node,p.property),saved)) unrestored.push(e.id);
       } catch (ignored) {unrestored.push(e.id);}
     }
-    if (unrestored.length) {refs.modified=true;p.state='partial';announceEdit(p);throw Error('Partial change; inspect '+unrestored.join(', ')+'. '+error.message);}
+    if (unrestored.length) {refs.modified=true;p.state='partial';await storeReceipt(p);announceEdit(p);throw Error('Partial change; inspect '+unrestored.join(', ')+'. '+error.message);}
+    if (previous) await storeReceipt(p);
     throw error;
   }
-  p.state=complete;
+  if (!forward) for (const entry of targets) entry.undone=true;
+  p.state=(!forward && p.changed.some(e=>!e.undone))?'partiallyReverted':complete;
   p.until=Date.now()+previewTTL;
-  if (p.changed.length) refs.modified=true;
+  if (targets.length) refs.modified=true;
+  if (forward && p.visual) p.visual.after=await thumbnail(p.root);
+  const warning=await storeReceipt(p);
   announceEdit(p);
-  return {id,state:complete,changed:p.changed.length};
+  return {id,state:p.state,changed:targets.length,warning};
 }
 
 // The helper stages content by digest. The panel transfers only missing bytes.
@@ -400,7 +731,13 @@ async function execute(c, refs) {
   assert(c && typeof c.op === 'string','Each command needs an op');
   if (c.op === 'script') return nativeScript(c);
   if (c.op === 'query') return queryLayers(c,refs);
-  if (c.op === 'history') {forgetExpired();return Array.from(previews.values()).reverse().map(previewInfo);}
+  if (c.op === 'history') return receiptHistory();
+  if (c.op === 'audit') return audit(c,refs);
+  if (c.op === 'catalog') return catalog(c,refs);
+  if (c.op === 'handoff') return handoff(c,refs);
+  if (c.op === 'changes') return changeFeed(c);
+  if (c.op === 'requestSelection' || c.op === 'selectionStatus') return selectionRequest(c);
+  if (c.op === 'reveal') return revealLayers(c.ids,refs);
   if (c.op === 'inspectPlan') return inspectPreview(c,refs);
   if (c.op === 'plan') return planEdit(c,refs);
   if (c.op === 'apply' || c.op === 'revert') return finishEdit(c,refs);
@@ -433,6 +770,7 @@ async function execute(c, refs) {
     if (c.op === 'create') {
       assert(Object.prototype.hasOwnProperty.call(methods,c.type), 'Unsupported node type: ' + c.type);
       if (['SLIDE','SLIDE_ROW'].includes(c.type)) assert(figma.editorType === 'slides','This node requires Slides');
+      if (['STICKY','SHAPE_WITH_TEXT','CONNECTOR'].includes(c.type)) assert(figma.editorType==='figjam','This node requires FigJam');
       node = figma[methods[c.type]]();
     } else if (c.op === 'svg') {
       assert(typeof c.svg === 'string' && c.svg.length <= 2000000,'Supply SVG markup up to 2 MB');
@@ -444,6 +782,17 @@ async function execute(c, refs) {
     try {
       place(node,parent,c.index);
       await applyProps(node,c.props);
+      if (c.text!==undefined) {
+        assert((node.type==='STICKY' || node.type==='SHAPE_WITH_TEXT') && typeof c.text==='string','text requires a FigJam sticky or shape');
+        if (node.text.fontName!==figma.mixed) await loadFont(node.text.fontName);
+        node.text.characters=c.text;
+      }
+      if (c.from!==undefined || c.to!==undefined) {
+        assert(node.type==='CONNECTOR','Endpoints require a connector');
+        const from=await lookup(c.from,refs), to=await lookup(c.to,refs);
+        node.connectorStart={endpointNodeId:from.id,magnet:'AUTO'};
+        node.connectorEnd={endpointNodeId:to.id,magnet:'AUTO'};
+      }
       refs.nodes.set(node.id,node);
       return summary(node);
     } catch (error) { node.remove(); throw error; }
@@ -499,24 +848,37 @@ const mutations = new Set(['create','clone','svg','instance','update','move','im
 async function batch(commands) {
   const refs = {aliases:new Map(), nodes:new Map()}, results = [];
   let modifying = false;
+  const review={layers:[],receipts:[],opaque:false};
+  const report=()=>review.layers.length || review.receipts.length || review.opaque ? {review} : {};
   try {
     assert(Array.isArray(commands) && commands.length && commands.length <= 100,'Expected 1–100 commands');
     for (const command of commands) {
       const alias = command.as;
       if (alias !== undefined) assert(typeof alias === 'string' && /^[\w-]{1,64}$/.test(alias) && !refs.aliases.has(alias),'Invalid or duplicate alias');
       modifying = modifying || mutations.has(command.op);
+      if (command.op==='script') review.opaque=true;
       const value = await execute(command, refs);
+      if (['plan','apply','revert'].includes(command.op)) {
+        if (!review.receipts.includes(value.id)) review.receipts.push(value.id);
+      } else if (command.op!=='script' && mutations.has(command.op) && value && value.id && !review.layers.some(n=>n.id===value.id)) {
+        review.layers.push({id:value.id,op:command.op});
+      }
       results.push(value);
       if (alias) { assert(value && value.id,'Only a node result can have an alias'); refs.aliases.set(alias,value.id); }
     }
-    return {ok:true, results};
+    return Object.assign({ok:true, results},report());
   } catch (error) {
-    return {ok:false, results, failedIndex:results.length, error:String(error.message || error)};
+    return Object.assign({ok:false, results, failedIndex:results.length, error:String(error.message || error)},report());
   } finally { if (modifying || refs.modified) figma.commitUndo(); }
 }
 let serial = Promise.resolve();
 figma.ui.onmessage = async msg => {
   if (!msg || typeof msg !== 'object') return;
+  if (msg.type==='answerSelection') answerSelection(msg);
+  if (msg.type==='watchPage') {
+    try {if (msg.enabled) startWatch();else stopWatch();figma.ui.postMessage({type:'watchStatus',active:!!watch});}
+    catch(error) {figma.ui.postMessage({type:'watchStatus',active:false,error:String(error.message || error)});}
+  }
   if (msg.type === 'paired') await figma.clientStorage.setAsync('paired-device',msg.key);
   if (msg.type === 'status') figma.ui.postMessage({type:'meta', meta:meta()});
   if (msg.type === 'size' && Number.isFinite(msg.height)) figma.ui.resize(356,Math.max(200,Math.min(600,Math.ceil(msg.height))));
@@ -530,14 +892,19 @@ figma.ui.onmessage = async msg => {
       figma.ui.postMessage({type:'result',request:msg.request,result});
     };
     serial = serial.then(run,run);
+    return serial;
   }
 };
-figma.on('currentpagechange', () => figma.ui.postMessage({type:'meta',meta:meta()}));
+figma.on('currentpagechange', () => {
+  if (watch) {stopWatch();figma.ui.postMessage({type:'watchStatus',active:false});}
+  figma.ui.postMessage({type:'meta',meta:meta()});
+});
 
 async function openPanel() {
   let key = null;
   try { key = await figma.clientStorage.getAsync('paired-device') || null; } catch (error) { /* Session pairing is still available. */ }
-  const boot = JSON.stringify({meta:meta(),key:key}).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
+  try {await restoreReceipts();} catch (error) {console.warn('Could not restore bridge receipts',String(error));}
+  const boot = JSON.stringify({meta:meta(),key:key,saved:savedReceipts.size}).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
   const html = __html__.replace('/* BRIDGE_BOOT */ null', () => boot);
   figma.showUI(html, {width:356,height:297,themeColors:true});
 }

@@ -8,6 +8,60 @@ Assign a node result an `as` name, then refer to it using `@name` in the same ba
 
 For edits based on an earlier read, use `expect` on an update, move, or delete. For example, `{"op":"update","id":"1:2","expect":{"name":"Draft"},"props":{"name":"Final"}}` fails if someone has renamed the layer. To retry an identical request, supply a unique `requestId` to the tool or as the last CLI argument. The helper matches the file, request ID and command contents. Within the receipt window an identical retry returns the original result, and a conflicting retry is refused.
 
+## v4 workflows
+
+| Task | Entry point |
+| --- | --- |
+| Prepare a code handoff for the selected layer | `pitchdog handoff .` |
+| Find local tokens or collections and their native IDs | `pitchdog catalog . '{"kind":"variable","search":"brand"}'` |
+| Review design-system violations | `pitchdog audit . @rules.json` |
+| Save a scoped handoff and compare revisions offline | `pitchdog snapshot . '$selection' before.json`, then capture the same root again and run `pitchdog diff before.json after.json` |
+| Inspect multiple explicit targets from Codex or Claude | `pitchdog_inspect` with `files`, `op` and `options` |
+
+**Audit a selection.** Choose a frame, then give the CLI this options file. Replace the sample IDs with values from `catalog`. Each rule applies to matching nodes in the root and its descendants. First inspect the totals with `limit: 0`, then request a page of findings with native IDs. The CLI exits with 0 for a clean audit, 2 for failed or unmatched rules, and 1 for an execution error.
+
+```json
+{
+  "root": "$selection",
+  "rules": [
+    {"kind":"solidFillToken","where":{"type":"RECTANGLE"},"variableId":"VariableID:example"},
+    {"kind":"component","where":{"name":"Button"},"key":"published-component-key"},
+    {"kind":"mode","where":{"name":"Header"},"collectionId":"VariableCollectionId:example","modeId":"example-mode"},
+    {"kind":"binding","where":{"name":"Card"},"field":"itemSpacing","variableId":"VariableID:spacing"}
+  ],
+  "limit": 20
+}
+```
+
+`solidFillToken` checks visible solid paint entries on matching layers. Omit `variableId` to accept any bound color token. Mixed fills require inspection. Component checks compare an instance’s actual main component key. A similarly named handmade frame fails. Mode checks use the resolved collection mode, including inheritance. Binding checks examine the selected native property. Each report contains matched and failed counts per rule. An empty match cannot pass. Audit, catalog and handoff are read-only.
+
+**Handoff and snapshots.** `handoff` returns bounded text excerpts (240 characters), layout mode, geometry, parent IDs, available variable references and main component identity. The default scope is one selected layer. Supply `root:"$page"` or a stable node ID to change it. The page size defaults to 40 and caps at 200. Counts cover the whole scoped traversal. `catalog` supports `variable`, `collection` and `component`. Components are searched in the specified scope, variables and collections across the local file. `pitchdog_inspect` runs these checks across explicitly listed files with separate error results. Node IDs and stream cursors require a single target.
+
+`snapshot` saves all handoff pages with a capture start/end time and exact root ID, in a new private local file. It refuses duplicate layers or a changed node count while paging. Capture a settled canvas when comparing revisions. `diff` lists added and removed layer IDs and before/after values for changed handoff fields. Both snapshots must identify the same file and root. Without a Figma file key they must come from the same connection. This compares handoff fields, including text excerpts. Use PNG export or the visual receipt for appearance, and full text reads for changes beyond the excerpt.
+
+**Review from history.** A completed typed edit can reveal its referenced layers from Job history. A bulk job links to the guarded receipt. Its detail view offers per-layer reveal and revert and a full-batch action. For a frame or slide, pass `visual:true` on `plan` to capture before-and-after thumbnails. Retrieve the images with `inspectPlan` and `visual:true`. Images use PNG and fit within 320 pixels on their longest side. Large or unsupported images report the reason. Captures show the scope at the two capture times and can include unrelated concurrent edits. Scripts can touch arbitrary layers and appear as untracked. Failed batches report the completed typed operations. A partially executed failing command may also have changed the canvas.
+
+```json
+[{"op":"revert","id":"edit-example","ids":["12:34","12:35"]}]
+```
+
+Applied edits with a stable file key can survive a panel restart. Receipts expire seven days after preview creation. The local Figma installation saves at most 32 records, each up to 96 KiB. It drops images first when a receipt is large. Oversize values, missing file keys, and unavailable storage use session-only recovery and return a warning. Unapplied previews remain session-only for 15 minutes and the running panel caches 16 receipts. A saved receipt with an interrupted reversal requires manual inspection. Revert checks the original root, parent, binding and current property before writing. You can revert unaffected IDs while a conflicting layer stays intact.
+
+**Ask the designer to point.** Send `{"op":"requestSelection","prompt":"Which card should I revise?"}`. The panel gives the designer two minutes to select 1–100 layers and confirm or cancel. The command returns a ticket immediately and frees the file queue. Poll `selectionStatus` with its `id` for the confirmed page and layer IDs. An open request cannot be replaced. The next request replaces the completed ticket.
+
+**Catch up on a page.** The designer enables **Record changes on this page** in the plugin. Read `changes` or `pitchdog changes .` for the stream ID and cursor. Fetch subsequent entries with `{"op":"changes","stream":"watch-example","after":12}`. The panel holds the latest 256 native page events in memory. A gap flag tells the reader when older events rolled off. Changing pages, stopping recording or closing the panel ends the stream. Figma can group subtree changes and omit categories of events. The feed reports the observed node and property names. Authorship is unknown.
+
+**FigJam.** Run the bridge in a board and connect using its copied target or Figma board URL. This batch places two sticky notes and connects them. `SHAPE_WITH_TEXT` also accepts `text`. Use Design and Slides for operations specific to those editors.
+
+```json
+[
+  {"op":"create","type":"STICKY","text":"Brief","as":"brief","props":{"x":0,"y":0}},
+  {"op":"create","type":"STICKY","text":"Review","as":"review","props":{"x":400,"y":0}},
+  {"op":"create","type":"CONNECTOR","from":"@brief","to":"@review"}
+]
+```
+
+
 ## File targets, jobs and history
 
 Use an exact connection ID, a Figma Design or Slides URL, `key:FILE_KEY`, or `name:Exact title`. Duplicate names produce an error. A branch URL selects the branch key. If Figma withholds the file key, use **Copy target**. In a project folder, `pitchdog pin FILE_ID` writes a private `.figma-bridge.json`. Use `.` as the CLI target from that folder or a subfolder. The pin uses a stable key when available, otherwise the current connection ID. The CLI also understands v2 project files with `key` or `file`.
@@ -24,9 +78,9 @@ Use an exact connection ID, a Figma Design or Slides URL, `key:FILE_KEY`, or `na
 
 A job is queued, then offered to its panel. The panel must acknowledge that offer before making edits. You can cancel while a job is queued or offered. Pausing a file lets an acknowledged job finish. Other files keep working. On helper restart, an open panel can return the result of work already running. Work still waiting for acknowledgement is recorded as cancelled. If the plugin closes after acknowledging a job or the running job exceeds its deadline, inspect the affected layers before repeating it.
 
-**Job history** in the panel shows the agent, task, outcome, time and duration. Filter by task, agent or outcome. You can cancel a waiting job or copy its ID to retrieve a result. Metadata for the latest 1,000 completed jobs across the Mac is retained for up to seven days. Reopened panels reconnect to their timeline by Figma file key when available. Without a key, history is scoped to the connection ID. Use `pitchdog history` without a file to browse across sessions. Unkeyed read-only probes do not fill the timeline. **Review bulk edits** has the separate before-and-after previews and selective revert controls.
+**Job history** in the panel shows the agent, task, outcome, time and duration. Filter by task, agent or outcome. You can cancel a waiting job or copy its ID to retrieve a result. Metadata for the latest 1,000 completed jobs across the Mac is retained for up to seven days. Reopened panels reconnect to their timeline by Figma file key when available. Without a key, history is scoped to the connection ID. Use `pitchdog history` without a file to browse across sessions. Unkeyed read-only probes do not fill the timeline. Choose **Review edit** on a bulk job to open its before-and-after values and selective revert controls.
 
-Up to 2,048 job receipts retain results for 15 minutes after completion. Larger results share a private 128 MiB on-disk budget. If that budget is full, the job state remains available and the receipt explains that its result could not be saved. Preview IDs live in the running plugin panel. The result of a native script does not establish a selectively reversible bulk edit.
+Up to 2,048 job receipts retain results for 15 minutes after completion. Larger results share a private 128 MiB on-disk budget. If that budget is full, the job state remains available and the receipt explains that its result could not be saved. Unapplied preview IDs live in the running plugin panel. Eligible applied receipts persist on this installation. The result of a native script does not establish a selectively reversible bulk edit.
 
 ## Custom scripts, attachments and export
 
@@ -80,7 +134,7 @@ Pass the returned ID to `apply`. Optionally supply `expectCount` to require an e
 
 The bridge checks the target set, original property values and parent IDs before writing. It reads each changed property back from Figma. A mismatch at preflight leaves the canvas untouched. If a native setter fails partway, the bridge attempts to restore all touched values and reports any layer it could not restore. Repeating a completed apply or revert on the same receipt returns its previous state.
 
-Use `{"op":"revert","id":"PREVIEW_ID"}` or the panel’s **Revert** button for the most recent bulk edit. Revert checks all affected layers first. Another person’s change to the targeted property blocks the revert. Edits to unrelated properties are preserved. This targeted reversal is available while the receipt remains in the running panel. Each file holds up to 16 receipts, with a 15-minute lifetime after preview or successful apply/revert. A panel reload clears its receipts. Figma’s standard Undo remains available subject to the editor’s undo history.
+Use `{"op":"revert","id":"PREVIEW_ID"}` or the panel’s **Revert** button for the most recent bulk edit. Revert checks all affected layers first. Another person’s change to the targeted property blocks the revert. Edits to unrelated properties are preserved. Eligible applied receipts persist for up to seven days, subject to the retention limits under v4 workflows. Figma’s standard Undo remains available subject to the editor’s undo history.
 
 | Change | Supported targets |
 | --- | --- |

@@ -33,6 +33,11 @@ function forgetRecord(r) {
 }
 function complete(r,state,status,value) {
   if (r.transient) {r.state=state;return;}
+  if (value?.review && Array.isArray(value.review.layers) && Array.isArray(value.review.receipts)) {
+    const layers=value.review.layers.filter(n=>typeof n?.id==='string' && typeof n.op==='string').slice(0,100);
+    const receipts=value.review.receipts.filter(id=>typeof id==='string' && /^edit-[a-z0-9-]+$/.test(id)).slice(0,100);
+    r.review={layers:layers.map(n=>({id:n.id.slice(0,160),op:n.op.slice(0,24)})),receipts,opaque:value.review.opaque===true};
+  }
   const json=JSON.stringify(value);
   let stored=value, storedStatus=status;
   if (Buffer.byteLength(json)>4096) {
@@ -43,8 +48,8 @@ function complete(r,state,status,value) {
   writeRecord(r);archiveJob(r);
 }
 function trackSession(f) {
-  const {id,secret,name,editor,page,fileKey,paused,seen,protocol}=f;
-  save('sessions',id,{id,secret,name,editor,page,fileKey,paused,seen,protocol});
+  const {id,secret,name,editor,page,fileKey,paused,seen,protocol,version}=f;
+  save('sessions',id,{id,secret,name,editor,page,fileKey,paused,seen,protocol,version});
   f.checkpoint=Date.now();
 }
 const historyWindow=7*24*60*60*1000, historyLimit=1000;
@@ -100,7 +105,7 @@ function handler(fn) {
   return (req, res) => Promise.resolve(fn(req, res)).catch(error => send(res, error.status || 500, {error:error.message}));
 }
 function jobInfo(r) {
-  return {id:r.id,requestId:r.requestId,file:r.file,actor:r.actor,label:r.label,state:r.state,queuedAt:r.queuedAt,started:r.started,finished:r.finished,deadline:r.deadline};
+  return {id:r.id,requestId:r.requestId,file:r.file,actor:r.actor,label:r.label,state:r.state,queuedAt:r.queuedAt,started:r.started,finished:r.finished,deadline:r.deadline,review:r.review};
 }
 function addWaiter(file,job,res) {
   if (job.waiters.size>=16) fail(429,'Too many callers waiting for one job');
@@ -111,7 +116,7 @@ function addWaiter(file,job,res) {
   });
 }
 function info(file) {
-  return {id:file.id,name:file.name,editor:file.editor,page:file.page,protocol:file.protocol||1,fileKey:file.fileKey||null,paused:!!file.paused,
+  return {id:file.id,name:file.name,editor:file.editor,page:file.page,protocol:file.protocol||1,version:file.version || null,fileKey:file.fileKey||null,paused:!!file.paused,
     lastSeen:file.seen,busy:!!file.job,queued:file.queue.length,current:file.job?jobInfo(file.job.r):null,lastCheck:file.lastCheck||null};
 }
 function resolveFile(target) {
@@ -124,7 +129,7 @@ function resolveFile(target) {
     let url;
     try {url=new URL(target);} catch {return;}
     if (url.protocol!=='https:' || !['www.figma.com','figma.com'].includes(url.hostname)) return;
-    const m=url.pathname.match(/^\/(?:file|design|slides|deck|proto)\/([A-Za-z0-9]+)(?:\/branch\/([A-Za-z0-9]+))?(?:\/|$)/);
+    const m=url.pathname.match(/^\/(?:file|design|slides|deck|proto|board)\/([A-Za-z0-9]+)(?:\/branch\/([A-Za-z0-9]+))?(?:\/|$)/);
     if (!m) return;
     field='fileKey';value=m[2] || m[1];
   }
@@ -231,7 +236,7 @@ const pluginHandler = handler(async (req, res) => {
   }
   const data = await body(req);
   if (req.url === '/request-pair') {
-    if (typeof data.nonce!=='string' || !/^[0-9a-f]{64}$/.test(data.nonce) || !['figma','slides'].includes(data.editor)) fail(400,'Invalid pairing request');
+    if (typeof data.nonce!=='string' || !/^[0-9a-f]{64}$/.test(data.nonce) || !['figma','slides','figjam'].includes(data.editor)) fail(400,'Invalid pairing request');
     const id=digest(data.nonce).toString('hex').slice(0,24);
     openRequests();
     let entry=requests.get(id);
@@ -253,12 +258,13 @@ const pluginHandler = handler(async (req, res) => {
   }
   if (!equal(req.headers.authorization, 'Bearer ' + key)) fail(401, 'Pair this Figma installation.');
   if (req.url === '/connect') {
-    if (!['slides','figma'].includes(data.editor) || typeof data.name !== 'string') fail(400,'Missing editor or file name');
+    if (!['slides','figma','figjam'].includes(data.editor) || typeof data.name !== 'string') fail(400,'Missing editor or file name');
     expire();
     if (data.fileKey && [...files.values()].some(f=>f.fileKey===data.fileKey)) fail(409,'This file already has a connected panel. Use the existing target.');
     if (files.size >= capacity) fail(409,'Connection limit reached. Close a bridge panel to free one.');
     const file = {id:randomUUID(), secret:randomBytes(24).toString('hex'), name:data.name.slice(0,200), editor:data.editor, page:String(data.page || '').slice(0,200), seen:Date.now(), job:null, poll:null, queue:[]};
     file.fileKey=typeof data.fileKey==='string'?data.fileKey.slice(0,160):null;
+    file.version=typeof data.version==='string'?data.version.slice(0,32):null;
     file.protocol=[2,3].includes(data.protocol)?data.protocol:1;file.paused=false;trackSession(file);files.set(file.id,file);
     return send(res,200,{id:file.id, secret:file.secret});
   }
@@ -319,7 +325,7 @@ const pluginHandler = handler(async (req, res) => {
 });
 const plugin = http.createServer(pluginHandler);
 
-const readOps=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export']);
+const readOps=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export','audit','catalog','handoff','changes','selectionStatus']);
 const control = http.createServer(handler(async (req,res) => {
   const data = await body(req);
   if (req.url==='/resolve') {
@@ -342,7 +348,7 @@ const control = http.createServer(handler(async (req,res) => {
       }
       return {...snapshot,health:state,lastCheck:f.lastCheck || null};
     }));
-    return send(res,200,{capacity,files:result});
+    return send(res,200,{version:'4.0.0',capacity,files:result});
   }
   if (req.url === '/pending') return send(res,200,{requests:openRequests().map(({id,name,editor})=>({id,name,editor}))});
   if (req.url === '/approve') {
@@ -410,6 +416,8 @@ const control = http.createServer(handler(async (req,res) => {
     return;
   }
   if (!file) fail(404,'Choose a currently connected file ID, exact name: target, or Figma URL.');
+  if (file.version!=='4.0.0' && data.commands.some(c=>c?.op==='revert' && c.ids!==undefined))
+    fail(409,'Reopen the v4 plugin before reverting individual layers.');
   if (file.queue.length>=16) fail(429,'File queue is full. Wait for existing requests.');
   const transient=!data.requestId && !data.detach && data.commands.every(c=>readOps.has(c?.op));
   if (!transient && records.size>=2048) fail(429,'Receipt capacity reached. Wait for a receipt to expire.');

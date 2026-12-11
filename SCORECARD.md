@@ -1,5 +1,28 @@
 # What “100×” means for pitch.dog bridge
 
+## Version 4.0
+
+On 11 December 2026, the count-only audit identified all 1,000 unbound solid fills in a live scratch Design frame. Two existing layer-query pages returned **258,116 bytes**. The audit reply returned **264 bytes**, a **977.7× reduction in serialized response data** for the same count. Both used the installed v4 transport. The baseline uses the typed layer query available in v3.1. A custom v3.1 script could also aggregate inside Figma. This measures response size for this specific workflow. It establishes neither a latency multiplier nor a speed comparison with another product.
+
+Repeat with `node test/audit-benchmark.mjs CONNECTION_ID` in an editable scratch Design file. It creates 1,000 swatches, runs both approaches, checks the counts and removes its temporary frame. IDs and serialized sizes vary between runs. The isolated fixture independently measured 134,007 bytes versus 230 bytes for the same count.
+
+| User task and benchmark | v4 implementation | Acceptance evidence |
+| --- | --- | --- |
+| Inspect an agent edit from history, as in Figwright | Bulk job → receipt → individual layer. Optional before/after thumbnails. Typed writes record their layer IDs. | Live Design returned both images and linked the job to its receipt. A native-script job is marked untracked. |
+| Undo after another person edits the same file | Conflict checks, per-layer reversal and bounded receipts tied to the Figma file key | Live Design preserved a newer opacity of 0.75 while restoring two other layers to 1. A fresh simulated plugin VM recovered a six-day-old receipt, rejected another file key, and enforced seven-day expiry. The configured window grew from 15 minutes to seven days, **672× for eligible receipts** before eviction. |
+| Verify tokens and components, as in Southleft and the deterministic CLI tools | Explicit rules for visible solid paint tokens, native component identity, property binding and resolved variable modes. Each rule counts missing matches. | Seeded violations included a look-alike, wrong main component, wrong mode and unbound spacing. Correct bindings passed. The 1,000-layer count was checked separately on a live canvas. |
+| Hand an implementation to the next agent, as in Figma MCP and Figbridge | Paged handoff with stable IDs, hierarchy, text excerpts, layout, bindings and component identity. Private CLI snapshots and offline field diffs. | Real Design and Slides canvas reads. A 226-layer fixture crossed a page boundary and identified the exact renamed layer. |
+| Ask a designer to point at the intended target, as in Clovis | Two-minute selection request with explicit confirmation or cancellation. The queue remains available while the designer chooses. | Fixture exercised empty selection, confirmation, another read while waiting and timeout. |
+| Catch up on intervening canvas work, as in DESIGN:OS | Designer-enabled page feed with a cursor, 256-entry retention, gap reporting and no inferred author. | A 300-event fixture exposed the gap, returned the next cursor and rejected an old stream after a page switch. |
+| Move between editors or agents | Design, Slides and native FigJam notes/shapes/connectors. One read-only inspection tool across explicitly chosen files. Version diagnostics for helper and panels. | Installed Design and Slides panels each answered over the VPN with a 5 ms check. Native Codex discovered six tools and queried the live canvas. Two independent stdio clients exercised the same inspection entry point. FigJam and six-file concurrency used simulated editors. |
+
+### Release scope
+
+The local bridge specializes in inspecting and supervising work inside open files. Figma’s hosted server also offers org library search, Code Connect mappings, comments, new files and branches, and live web capture. Those remain distinct integrations. HTML import and re-import, Git-backed token publishing, automatic code generation, pixel-difference heatmaps and attribution of human edits were evaluated and are outside v4. Snapshots compare the documented handoff fields. Visual receipts capture two PNGs for inspection. [Figma MCP tool reference](https://developers.figma.com/docs/figma-mcp-server/tools-and-prompts/) · [HTML import](https://html.to.design/docs/mcp-tab) · [Tokens Studio Git sync](https://docs.tokens.studio/token-storage/remote/sync-git-github)
+
+The reference implementations informed workflow choices and acceptance tests. Competitor performance was not measured. [Figwright](https://github.com/awdr74100/figwright) · [Southleft](https://github.com/southleft/figma-console-mcp) · [Clovis](https://github.com/Clovis500c/figma-bridge) · [DESIGN:OS](https://github.com/jangtrinh/design-os-figma-plugin) · [Silships](https://github.com/silships/figma-cli) · [Figbridge](https://github.com/rudraptpsingh/figbridge)
+
+
 The unit of work is a designer’s request, such as “change these 500 markers to half opacity and let me undo just that change.” The comparison uses the existing bridge’s batched commands. Command size, elapsed time, correctness and recovery are measured independently.
 
 ## v3.1 audit of the original bridge and the editing journey

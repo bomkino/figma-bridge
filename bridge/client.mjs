@@ -1,3 +1,4 @@
+import {capture,compare} from './snapshot.mjs';
 import fs from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -28,6 +29,38 @@ const findTool={
   },additionalProperties:false},annotations:{readOnlyHint:true}
 };
 tools.push(findTool);
+const inspectionOps=['handoff','audit','catalog','changes','selectionStatus','inspectPlan'];
+const inspectTool={
+  name:'pitchdog_inspect',
+  description:'Read a compact handoff, audit token bindings, component identity and modes, resolve local assets, read a page change stream, or inspect a receipt. Explicit targets run concurrently. Node IDs belong to one file.',
+  inputSchema:{type:'object',properties:{
+    files:{type:'array',minItems:1,maxItems:256,uniqueItems:true,items:{type:'string'}},
+    op:{enum:inspectionOps},options:{type:'object',description:'Operation options including root, rules, offset and limit. See pitchdog_guide.'}
+  },required:['files','op'],additionalProperties:false},annotations:{readOnlyHint:true}
+};
+tools.push(inspectTool);
+async function inspectFiles({files,op,options={}}) {
+  if (!inspectionOps.includes(op) || !options || Array.isArray(options) || typeof options!=='object') throw Error('Choose a read-only inspection and supply its options');
+  if (!Array.isArray(files) || !files.length || files.length>256 || files.some(f=>typeof f!=='string')) throw Error('Choose explicit file targets');
+  if (files.length>1 && (options.id || options.stream || (options.root && !['$page','$selection'].includes(options.root)))) throw Error('An ID or stream belongs to a single file');
+  const {capacity}=await agent('/files');
+  if (files.length>capacity) throw Error('Too many file targets');
+  const targets=await Promise.all(files.map(async file=>{
+    try {return {file,id:(await agent('/resolve',{file})).id};} catch(error) {return {file,error:error.message};}
+  }));
+  const ids=targets.filter(t=>t.id).map(t=>t.id);
+  if (new Set(ids).size!==ids.length) throw Error('Choose each connected file once');
+  const results=await Promise.all(targets.map(async target=>{
+    if (target.error) return target;
+    try {
+      const r=await agent('/run',{file:target.id,commands:[{...options,op}]});
+      if (!r.ok) throw Error(r.error);
+      return {...target,result:r.results[0]};
+    } catch(error) {return {...target,error:error.message};}
+  }));
+  return {ok:results.every(row=>!row.error),files:results};
+}
+
 async function searchFiles(args) {
   const {files:connected,capacity}=await agent('/files');
   const ids=args.files===undefined ? connected.map(f=>f.id) : args.files;
@@ -101,9 +134,10 @@ async function doctor() {
   let state;
   try {state=await agent('/doctor');} catch(error) {return {ok:false,service:'offline',next:'Run Install.command on this Mac.',error:error.message};}
   const pending=(await agent('/pending')).requests;
-  const report={service:'online',capacity:state.capacity,files:state.files,pairing:pending.map(p=>({id:p.id,name:p.name}))};
-  report.ok=state.files.length>0 && state.files.every(f=>['verified','busy'].includes(f.health));
-  report.next=pending.length?'Match the file, then run pitchdog approve REQUEST_ID.':
+  const report={service:'online',clientVersion:'4.0.0',helperVersion:state.version || 'older',capacity:state.capacity,files:state.files,pairing:pending.map(p=>({id:p.id,name:p.name}))};
+  report.ok=report.helperVersion===report.clientVersion && state.files.every(f=>f.version===report.clientVersion) && state.files.length>0 && state.files.every(f=>['verified','busy'].includes(f.health));
+  report.next=report.helperVersion!==report.clientVersion?'Run Install.command to update the local helper.':
+    state.files.some(f=>f.version!==report.clientVersion)?'Close and rerun the development plugin in the files showing an older panel.':pending.length?'Match the file, then run pitchdog approve REQUEST_ID.':
     !state.files.length?'Open pitch.dog bridge in the Figma file and leave the panel open.':
     state.files.some(f=>!f.protocol || f.protocol<2)?'Reopen the updated development plugin to use job and asset features.':
     state.files.some(f=>f.paused)?'Resume edits in the paused file when ready.':
@@ -118,7 +152,7 @@ async function rpc(msg) {
   if (msg.jsonrpc !== '2.0' || msg.id === undefined) return;
   const reply = {jsonrpc:'2.0',id:msg.id};
   try {
-    if (msg.method === 'initialize') {peerName=String(msg.params?.clientInfo?.name || 'Agent').slice(0,80);reply.result = {protocolVersion:supported.includes(msg.params?.protocolVersion)?msg.params.protocolVersion:supported[0],capabilities:{tools:{}},serverInfo:{name:'pitch.dog bridge',version:'3.1.0'},instructions:'Use pitchdog_find for scoped discovery, and plan/apply/revert for guarded bulk edits. Read pitchdog_guide for command shapes.'};}
+    if (msg.method === 'initialize') {peerName=String(msg.params?.clientInfo?.name || 'Agent').slice(0,80);reply.result = {protocolVersion:supported.includes(msg.params?.protocolVersion)?msg.params.protocolVersion:supported[0],capabilities:{tools:{}},serverInfo:{name:'pitch.dog bridge',version:'4.0.0'},instructions:'Use pitchdog_inspect for handoff and design-system audits, pitchdog_find for scoped discovery, and plan/apply/revert for guarded bulk edits. Read pitchdog_guide for command shapes.'};}
     else if (msg.method === 'ping') reply.result = {};
     else if (msg.method === 'tools/list') reply.result = {tools};
     else if (msg.method === 'tools/call') {
@@ -126,6 +160,7 @@ async function rpc(msg) {
       try {
         let value;
         if (name==='pitchdog_files') value=args.diagnose?await doctor():await agent('/files',{verify:args.verify===true});
+        else if (name==='pitchdog_inspect') value=await inspectFiles(args);
         else if (name==='pitchdog_find') value=await searchFiles(args);
         else if (name==='pitchdog_guide') value=guide;
         else if (name==='pitchdog_jobs') value=await manage(args);
@@ -163,7 +198,7 @@ function projectTarget() {
   }
 }
 try {
-  if (file==='.' && ['run','submit','script','export','pause','resume','jobs','history'].includes(command)) file=projectTarget();
+  if (file==='.' && ['run','submit','script','export','pause','resume','jobs','history','audit','handoff','catalog','changes','snapshot'].includes(command)) file=projectTarget();
   if (command==='pin') {
     const target=(await agent('/files')).files.find(f=>f.id===file);
     if (!target) throw Error('Choose an exact connection ID from pitchdog files.');
@@ -191,7 +226,16 @@ try {
     if (!reply.ok) throw Error(reply.error);
     fs.writeFileSync(requestId,Buffer.from(reply.results[0].base64,'base64'),{flag:'wx'});
     console.log(requestId);
-  } else if (command==='find') {
+  } else if (['handoff','audit','catalog','changes'].includes(command)) {
+    const raw=input?.startsWith('@')?fs.readFileSync(input.slice(1),'utf8'):input;
+    const report=await inspectFiles({files:[file],op:command,options:raw?JSON.parse(raw):{}});
+    if (!report.ok) throw Error(report.files[0].error);
+    const result=report.files[0].result;
+    console.log(JSON.stringify(result,null,2));
+    if (command==='audit' && !result.passed) process.exitCode=2;
+  } else if (command==='snapshot') console.log(JSON.stringify(await capture(file,input,requestId)));
+  else if (command==='diff') console.log(JSON.stringify(compare(file,input),null,2));
+  else if (command==='find') {
     const result=await searchFiles(JSON.parse(file || '{}'));
     console.log(JSON.stringify(result,null,2));if (!result.ok) process.exitCode=1;
   } else if (command==='guide') console.log(guide);
@@ -208,5 +252,5 @@ try {
     const result=await agent('/run',{file,commands:JSON.parse(raw),requestId,actor:process.env.PITCHDOG_ACTOR || 'CLI',detach:command==='submit'});
     console.log(JSON.stringify(result,null,2));
     if (result.ok===false) process.exitCode=1;
-  } else console.log('pitchdog files | find [JSON] | check | pair | pending | approve REQUEST_ID | guide | run FILE_ID [JSON | @path | -] [REQUEST_ID] | submit FILE @batch.json [ID] | jobs [FILE] | history [FILE] [SEARCH] | job ID | cancel ID | pause FILE | resume FILE | doctor | pin FILE_ID | asset PATH | script FILE script.js | export FILE NODE out.png | stdio');
+  } else console.log('pitchdog files | snapshot FILE ROOT out.json | diff before.json after.json | handoff/audit/catalog/changes FILE [JSON | @options.json] | find [JSON] | check | pair | pending | approve REQUEST_ID | guide | run FILE_ID [JSON | @path | -] [REQUEST_ID] | submit FILE @batch.json [ID] | jobs [FILE] | history [FILE] [SEARCH] | job ID | cancel ID | pause FILE | resume FILE | doctor | pin FILE_ID | asset PATH | script FILE script.js | export FILE NODE out.png | stdio');
 } catch(error) {console.error(error.message);process.exitCode=1;}

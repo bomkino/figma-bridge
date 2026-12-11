@@ -1,8 +1,12 @@
 # pitch.dog bridge
 
-Edit Figma Design files and Slides decks from Codex, Claude, or a local CLI on macOS. Open the bridge in up to six files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
+Edit Figma Design files, Slides decks and FigJam boards from Codex, Claude, or a local CLI on macOS. Open the bridge in up to six files at once. Each file gets its own queue, so agents can work in parallel across files. The plugin talks directly to the Figma Plugin API. Agent clients connect through a local stdio adapter or the CLI.
 
-This is the v3.1 release. If you already use the v2 Python helper, install v3 in a fresh folder. The old helper generates a private `plugin/` folder containing a device secret. Keeping the checkouts separate lets existing scripts continue using v2.
+## Release 4.0
+
+Select a frame and ask Codex or Claude to **audit its color tokens**, **verify its component instances**, or **prepare a handoff for engineering**. Bulk jobs link to exact layer differences, optional before-and-after images, and per-layer reversal. You can reopen a file and recover eligible receipts for up to seven days. [v4 workflows and examples](COMMANDS.md#v4-workflows) · [Release audit and measurements](SCORECARD.md#version-40)
+
+To upgrade v3.1, update the checkout at the path you originally imported, run `./Install.command`, then close and rerun the bridge in each open Figma file. Start a fresh agent session to load the new inspection tool. Existing pairing and project pins carry forward. If you use the older v2 Python helper, install v4 in a separate folder to keep the generated v2 device secret private.
 
 ## Install on macOS
 
@@ -19,9 +23,9 @@ Select a frame or slide, click **Copy target**, and paste it into your agent cha
 
 > Find the text layers in this selection containing “Draft”. Preview replacing “Draft” with “Final”.
 
-Open **Review bulk edits** in Figma to see the affected layers and their before-and-after values. Apply the preview there or ask the agent to apply it. You can revert a specific bulk edit while its receipt is still available. If a targeted value changed in the meantime, the bridge reports the conflict. Each running panel holds up to 16 receipts, each valid for 15 minutes after preview, application, or reversal.
+Open **Review bulk edits** in Figma to see the affected layers and their before-and-after values. Apply the preview there or ask the agent to apply it. You can revert a specific bulk edit while its receipt is still available. If a targeted value changed in the meantime, the bridge reports the conflict. Unapplied previews last 15 minutes. Eligible applied receipts use a seven-day window with local size and count limits.
 
-Open the plugin in a second file to work across documents. For example, ask your agent to find all headings containing “Launch” across the connected files. Both clients can call the same five tools, `pitchdog_files`, `pitchdog_find`, `pitchdog_edit`, `pitchdog_jobs`, and `pitchdog_guide`. [Command reference and examples](COMMANDS.md)
+Open the plugin in a second file to work across documents. For example, ask your agent to find all headings containing “Launch” across the connected files. Both clients can call the same six tools, `pitchdog_files`, `pitchdog_find`, `pitchdog_inspect`, `pitchdog_edit`, `pitchdog_jobs`, and `pitchdog_guide`. [Command reference and examples](COMMANDS.md)
 
 ## Local connections and VPNs
 
@@ -45,7 +49,7 @@ The integration suite starts an isolated local service and runs the production p
 
 ## Jobs and history
 
-Pause one file from its panel while the other five continue. Open **Job history** to see who requested an edit, what it did, when it ran, and how it ended. Search by agent or task, cancel queued work, or copy a job ID for your agent. The timeline keeps up to seven days of activity, and exact results are available for 15 minutes. Bulk previews and their revert controls live in **Review bulk edits**.
+Pause one file from its panel while the other five continue. Open **Job history** to see who requested an edit, what it did, when it ran, and how it ended. Search by agent or task, cancel queued work, or copy a job ID for your agent. The timeline keeps up to seven days of activity, and exact results are available for 15 minutes. Select **Review edit** in a bulk job to open its receipt and revert individual layers.
 
 For a long edit, ask Codex or Claude to submit it as a detached job and give it a short task title. You can close the chat and retrieve the result later. If you get stuck connecting, run `~/.local/bin/pitchdog doctor` or ask an agent to diagnose the connection. It identifies pairing, paused files, outdated panels and canvases that did not answer.
 
