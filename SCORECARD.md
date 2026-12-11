@@ -1,5 +1,26 @@
 # What “100×” means for pitch.dog bridge
 
+## Version 5.0
+
+Version 5 is about the journey before and after an edit: pointing at the work, letting the agent see it, checking a deck, fixing what the check finds, and undoing from the canvas. Everything below passed against the production panel and canvas scripts with simulated editors (`node --test test/verify.mjs`, 46 tests). **None of it has run in a live Figma editor yet.** Run `node test/live-v5.mjs` in a scratch Design file before release; it checks text runs, variable binding, rendering, contrast and selection events natively and removes what it made.
+
+| Designer or agent task | v4 | v5 | Evidence (simulated editors) |
+| --- | --- | --- | --- |
+| Tell the agent what to work on | Copy a target JSON into the chat | The agent reads the live selection. `$selection` works in any command. With one open file, no ID is needed. | Selection reaches the helper within one debounce. `$selection` refuses zero or several layers with a plain message. |
+| Keep working after reopening the plugin | Old ID fails, and the new panel waited up to 32 s for its slot | The old ID resolves to the new connection. A silent panel is replaced after 5 s. | Reopen, stale replacement and ambiguous `name:` targets tested against a real helper process. |
+| Let the agent look | Base64 text inside JSON | `pitchdog_view` returns image blocks, sized to a pixel budget | PNG export and size cap checked. Images leave the JSON as MCP image content. |
+| Read the guide | One 21,384-byte document per call | A 1,642-byte topic index, then one topic of 2–4 KB | Measured from `COMMANDS.md`: **13× smaller** for the index, 5–9× for a topic. |
+| QA a deck | Token and component rules | Adds font family, text style, minimum size, WCAG contrast and placeholder rules | A seeded slide produced the expected failure for each rule. Contrast over an image is counted as unverified instead of passed. |
+| Fix colors after an audit | Manual | `fillToken` binds exact raw colors to a variable, with revert to the raw paint | Bound variable, preserved opacity and exact revert checked. |
+| Edit copy with bold or italic inside | Refused | Each replaced run keeps its own style. A match across two styles is refused. | Mixed runs survived apply, a reopened panel and revert. |
+| Hand off to engineering | Structure, layout and bindings | Adds fills, strokes, type, spacing, effects, component properties, and token and style names with code syntax | Styled fixture round-trip. |
+| Undo without opening the panel | Panel only | A Figma toast with **Revert** after any agent bulk edit | The toast's revert restored every layer. |
+| Pair a new file | Approve by file name, which another local page could copy | The helper picks a code the panel shows. Approval needs that code. | A second request gets a different code. An unknown code is refused. |
+
+**Panel.** Rebuilt on the pitch.dog type system v13.1.1 roles and fonts, in light and dark themes. Every element ID and behaviour the tests use is unchanged. It was rendered in Chromium at 2× in connected, working, pairing, review, job history, disconnected and helper-down states (fonts load from the helper; the helper-down state falls back to system fonts). Figma's own iframe and its handling of fonts loaded from localhost are not covered by that render.
+
+**Still open.** Installation is macOS only. Clipboard-mode edits bypass job history. Contrast ignores ancestor opacity and partial overlaps. Twelve unanswered pairing requests block new approvals until they expire; the 8-digit code still works.
+
 ## Version 4.0
 
 On 11 December 2026, the count-only audit identified all 1,000 unbound solid fills in a live scratch Design frame. Two existing layer-query pages returned **258,116 bytes**. The audit reply returned **264 bytes**, a **977.7× reduction in serialized response data** for the same count. Both used the installed v4 transport. The baseline uses the typed layer query available in v3.1. A custom v3.1 script could also aggregate inside Figma. This measures response size for this specific workflow. It establishes neither a latency multiplier nor a speed comparison with another product.

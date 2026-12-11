@@ -1,4 +1,5 @@
 import './v4.mjs';
+import './v5.mjs';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -125,11 +126,17 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     assert.equal(opt.status,204);assert.equal(opt.headers.get('access-control-allow-private-network'),'true');
     const nonce='ab'.repeat(32);
     const knock={nonce,editor:'figma',name:'Requested'};
-    assert.deepEqual(await (await api('/request-pair',knock)).json(),{waiting:true});
-    const pending=(await control('/pending')).data.requests;assert.equal(pending.length,1);
-    assert.equal((await control('/approve',{id:pending[0].id})).data.approved,true);
+    const waiting=await (await api('/request-pair',knock)).json();
+    assert.equal(waiting.waiting,true);assert.match(waiting.code,/^[2-9A-HJKMNP-TV-Z]{3}-[2-9A-HJKMNP-TV-Z]{3}$/);
+    const pending=(await control('/pending')).data.requests;assert.equal(pending.length,1);assert.equal(pending[0].code,undefined);
+    // A second request with its own nonce gets a different server-chosen code and stays unapproved.
+    const other={nonce:'cd'.repeat(32),editor:'figma',name:'Requested'};
+    const otherCode=(await (await api('/request-pair',other)).json()).code;assert.notEqual(otherCode,waiting.code);
+    assert.equal((await control('/approve',{id:'ZZZ-ZZZ'})).status,404);
+    assert.equal((await control('/approve',{id:waiting.code.toLowerCase().replace('-','')})).data.approved,true);
+    assert.equal((await (await api('/request-pair',other)).json()).waiting,true);
     const authorized=await (await api('/request-pair',knock)).json();assert.equal(typeof authorized.key,'string');
-    assert.equal((await control('/pending')).data.requests.length,0);
+    assert.equal((await control('/pending')).data.requests.length,1);
     const {code}=(await control('/pair')).data;
     assert.equal((await api('/pair',{code:'00000000'})).status,403);
     const paired=await api('/pair',{code});assert.equal(paired.status,200);key=(await paired.json()).key;
@@ -173,7 +180,7 @@ test('local bridge, actual panel and canvas scripts, simulated editors', {timeou
     for (const version of ['2025-11-25','2025-03-26']) {
       const p=stdioPeer(env);peers.push(p);
       const init=await p.call('initialize',{protocolVersion:version});assert.equal(init.protocolVersion,version);
-      const list=await p.call('tools/list');assert.deepEqual(list.tools.map(t=>t.name).sort(),['pitchdog_edit','pitchdog_files','pitchdog_find','pitchdog_guide','pitchdog_inspect','pitchdog_jobs']);
+      const list=await p.call('tools/list');assert.deepEqual(list.tools.map(t=>t.name).sort(),['pitchdog_edit','pitchdog_files','pitchdog_find','pitchdog_guide','pitchdog_inspect','pitchdog_jobs','pitchdog_view']);
       const content=await p.call('tools/call',{name:'pitchdog_files',arguments:{verify:true}});
       const checked=JSON.parse(content.content[0].text).files;assert.equal(checked.length,4);assert.ok(checked.every(f=>f.verified));
     }

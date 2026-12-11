@@ -1,0 +1,24 @@
+{
+  "source": "https://github.com/bomkino/pitchdog-type-system",
+  "tag": "v13.1.1",
+  "commit": "318e6ff4d4bf76be76f7ed5225aacf7517d2ee82",
+  "package": "@pitchdog/type-system 13.1.1",
+  "status": "production",
+  "note": "Unmodified font binaries from assets/fonts at the pinned commit, CC0 1.0 (FONT-LICENSE.md). The helper serves them to the plugin panel. Roles follow docs/UI-UX-TYPOGRAPHY.md and dist/pitchdog-ui.css at the same commit.",
+  "files": [
+    {
+      "file": "pd-body-roman.woff2",
+      "family": "PD Body",
+      "style": "normal",
+      "sha256": "433a1b69a8e8a903478b978c198b879824541dc9eb62db959058ae37a250819f",
+      "bytes": 171820
+    },
+    {
+      "file": "pd-eyebrow-site.woff2",
+      "family": "PD Eyebrow",
+      "style": "normal",
+      "sha256": "24aeaf1bfb45a874fe807c8138fc0d815b499b1834e8291c2dc46bb5fc32b7a3",
+      "bytes": 916908
+    }
+  ]
+}

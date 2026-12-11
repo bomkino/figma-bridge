@@ -7,6 +7,14 @@ export const stateDir = process.env.PITCHDOG_STATE || join(homedir(), 'Library',
 export const socketPath = join(stateDir, 'agent.sock');
 export const port = Number(process.env.PITCHDOG_PORT || 47831);
 export const maxBytes = 12 * 1024 * 1024;
+export const version = '5.0.0';
+// Feature gates compare versions. An exact match would lock newer panels out of older features.
+export function atLeast(actual, wanted) {
+  const parse = v => String(v || '0').split('.').map(n => parseInt(n, 10) || 0);
+  const a = parse(actual), b = parse(wanted);
+  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return true;
+}
 
 function request(path, data = {}) {
   return new Promise((resolve, reject) => {
@@ -28,7 +36,7 @@ function request(path, data = {}) {
     req.end(JSON.stringify(data));
   });
 }
-const reads=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export','audit','catalog','handoff','changes','selectionStatus']);
+export const reads=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export','audit','catalog','handoff','changes','selectionStatus','view']);
 
 // A lost transport can hide a completed edit. Reattach by ID without submitting the commands again.
 export async function agent(path,data={}) {
@@ -36,10 +44,6 @@ export async function agent(path,data={}) {
   if (data.timeoutMs===undefined && data.commands?.some(c=>c?.op==='script')) data={...data,timeoutMs:600000};
   if (typeof data.file==='string' && /^(?:key:|name:|https:\/\/)/.test(data.file)) {
     const target=await request('/resolve',{file:data.file});data={...data,file:target.id};
-  }
-  if (data.commands?.some(c=>c?.op==='revert' && c.ids!==undefined)) {
-    const {files}=await request('/files');
-    if (files.find(f=>f.id===data.file)?.version!=='4.0.0') throw Error('Update the helper and reopen the v4 panel before reverting individual layers.');
   }
   if (!data.requestId && !data.detach && data.commands?.every(c=>reads.has(c?.op))) return request(path,data);
   const work={...data,requestId:data.requestId??randomUUID()};

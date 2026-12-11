@@ -40,13 +40,18 @@ if int(subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]
     raise SystemExit("Node.js 20 or later is required.")
 runtime.mkdir(parents=True, exist_ok=True)
 service_changed = False
-for item in ["shared.mjs", "storage.mjs", "server.mjs", "snapshot.mjs", "client.mjs"]:
+for item in ["shared.mjs", "storage.mjs", "server.mjs", "snapshot.mjs", "kit.mjs", "client.mjs"]:
     installed = runtime / "bridge" / item
     content = (source / "bridge" / item).read_bytes()
     if not installed.is_file() or installed.read_bytes() != content:
         atomic_write(installed, content)
         if item in ("shared.mjs", "storage.mjs", "server.mjs"):
             service_changed = True
+for item in ["pd-body-roman.woff2", "pd-eyebrow-site.woff2", "FONT-LICENSE.md", "type-system.json"]:
+    installed = runtime / "bridge/fonts" / item
+    content = (source / "bridge/fonts" / item).read_bytes()
+    if not installed.is_file() or installed.read_bytes() != content:
+        atomic_write(installed, content)
 atomic_write(runtime / "COMMANDS.md", (source / "COMMANDS.md").read_bytes())
 cli = user / ".local/bin/pitchdog"
 if cli.exists() and "# pitch.dog bridge launcher" not in cli.read_text():

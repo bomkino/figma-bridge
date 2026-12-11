@@ -3,125 +3,328 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>pitch.dog bridge</title>
+<!-- Type roles: @pitchdog/type-system v13.1.1, commit 318e6ff4d4bf76be76f7ed5225aacf7517d2ee82, dist/pitchdog-ui.css copied unchanged. test/v5.mjs checks it against bridge/fonts/pitchdog-ui.css. -->
+<style id="pd-ui">
+@layer pd.ui {
+  :root {
+    --pd-ui-control-h: 3rem;
+    --pd-ui-control-px: 1rem;
+    --pd-ui-row-min: 3.25rem;
+    --pd-ui-gap: .75rem;
+    --pd-ui-target-min: 2.75rem;
+  }
+  [data-pd-density="comfortable"] { --pd-ui-control-h: 3.25rem; --pd-ui-control-px: 1.125rem; --pd-ui-row-min: 3.5rem; --pd-ui-gap: 1rem; }
+  [data-pd-density="compact"] { --pd-ui-control-h: 2.5rem; --pd-ui-control-px: .75rem; --pd-ui-row-min: 2.75rem; --pd-ui-gap: .5rem; }
+
+  :where([data-pd-ui]) { font-synthesis: none; }
+  :where([data-pd-ui="display"]) { --pd-wght:500;--pd-ital:0;font-family:var(--pd-font-head-active);font-weight:500;font-style:normal;font-variation-settings:"wght" 500,"ital" 0;font-size:clamp(2.375rem,1.86rem + 1.6vi,3.75rem);line-height:.98;letter-spacing:-.026em;text-wrap:balance; }
+  :where([data-pd-ui="page-title"]) { font-family:var(--pd-font-body);font-weight:700;font-size:clamp(1.75rem,1.55rem + .62vi,2.25rem);line-height:1.08;letter-spacing:-.021em; }
+  :where([data-pd-ui="section-title"]) { font-family:var(--pd-font-body);font-weight:600;font-size:clamp(1.3125rem,1.22rem + .29vi,1.5625rem);line-height:1.16;letter-spacing:-.013em; }
+  :where([data-pd-ui="panel-title"]) { font-family:var(--pd-font-body);font-weight:600;font-size:clamp(1.0625rem,1.025rem + .12vi,1.1875rem);line-height:1.2;letter-spacing:-.008em; }
+  :where([data-pd-ui="body"]) { font-family:var(--pd-font-body);font-weight:400;font-size:clamp(1rem,.981rem + .06vi,1.0625rem);line-height:1.48;letter-spacing:0; }
+  :where([data-pd-ui="body-compact"]) { font-family:var(--pd-font-body);font-weight:400;font-size:clamp(.9375rem,.919rem + .055vi,1rem);line-height:1.42;letter-spacing:.001em; }
+  :where([data-pd-ui="label"]) { font-family:var(--pd-font-body);font-weight:600;font-size:clamp(.875rem,.856rem + .055vi,.9375rem);line-height:1.22;letter-spacing:.006em; }
+  :where([data-pd-ui="action"]) { font-family:var(--pd-font-body);font-weight:600;font-size:clamp(.9375rem,.919rem + .055vi,1rem);line-height:1.1;letter-spacing:-.002em; }
+  :where([data-pd-ui="input"]) { font-family:var(--pd-font-body);font-weight:400;font-size:clamp(1rem,.981rem + .06vi,1.0625rem);line-height:1.25;letter-spacing:0; }
+  :where([data-pd-ui="caption"]) { font-family:var(--pd-font-body);font-weight:400;font-size:clamp(.8125rem,.794rem + .055vi,.875rem);line-height:1.38;letter-spacing:.004em; }
+  :where([data-pd-ui="badge"]) { font-family:var(--pd-font-eyebrow);font-weight:600;font-style:normal;font-stretch:87.5%;font-variation-settings:"wght" 600,"wdth" 87.5,"ital" 0;font-size:clamp(.6875rem,.669rem + .055vi,.75rem);line-height:1;letter-spacing:.055em;text-transform:uppercase;font-variant-ligatures:none; }
+  :where([data-pd-ui="metadata"]) { font-family:var(--pd-font-eyebrow);font-weight:500;font-style:normal;font-stretch:87.5%;font-variation-settings:"wght" 500,"wdth" 87.5,"ital" 0;font-size:clamp(.75rem,.731rem + .055vi,.8125rem);line-height:1.25;letter-spacing:.04em;font-variant-ligatures:none; }
+  :where([data-pd-ui="data"]) { font-family:var(--pd-font-eyebrow);font-weight:500;font-style:normal;font-stretch:87.5%;font-variation-settings:"wght" 500,"wdth" 87.5,"ital" 0;font-size:clamp(.8125rem,.794rem + .055vi,.875rem);line-height:1.25;letter-spacing:.006em;font-variant-numeric:tabular-nums lining-nums slashed-zero;font-variant-ligatures:none; }
+  :where([data-pd-ui="code"]) { font-family:var(--pd-font-eyebrow);font-weight:400;font-style:normal;font-stretch:87.5%;font-variation-settings:"wght" 400,"wdth" 87.5,"ital" 0;font-size:clamp(.8125rem,.794rem + .055vi,.875rem);line-height:1.45;letter-spacing:0;font-variant-ligatures:none;overflow-wrap:anywhere; }
+
+  :where(.pd-ui-button,.pd-ui-input,.pd-ui-select) { min-block-size:var(--pd-ui-control-h); padding-inline:var(--pd-ui-control-px); border:1px solid currentColor; border-radius:.75rem; }
+  :where(.pd-ui-button) { display:inline-flex;align-items:center;justify-content:center;gap:.55em;min-inline-size:var(--pd-ui-target-min);cursor:pointer; }
+  :where(.pd-ui-icon-button) { inline-size:var(--pd-ui-control-h);block-size:var(--pd-ui-control-h);padding:0;display:inline-grid;place-items:center; }
+  :where(.pd-ui-row) { min-block-size:var(--pd-ui-row-min); }
+  :where(.pd-ui-stack) { display:grid;gap:var(--pd-ui-gap); }
+  :where(.pd-ui-button,.pd-ui-input,.pd-ui-select,[tabindex]):focus-visible { outline:2px solid currentColor;outline-offset:3px; }
+  :where(.pd-ui-input)::placeholder { font:inherit;opacity:.62; }
+
+  @media (pointer: coarse) {
+    [data-pd-density="compact"] { --pd-ui-control-h:3rem;--pd-ui-row-min:3.25rem; }
+    :root { --pd-ui-target-min:3rem; }
+  }
+}
+</style>
 <style>
+/* The helper serves the governed font files unchanged. Without the helper the panel falls back to system fonts. */
+@font-face {font-family:"PD Body";src:url("http://localhost:47831/fonts/pd-body-roman.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face {font-family:"PD Eyebrow";src:url("http://localhost:47831/fonts/pd-eyebrow-site.woff2") format("woff2");font-weight:100 900;font-stretch:87.5% 100%;font-style:normal;font-display:swap}
 :root {
-  color-scheme: light dark;
-  --ink:#192115; --muted:#52624f; --line:#d1d9c9; --paper:#f3f5ed;
-  --card:#fbfcf7; --accent:#d4fa75; --active:#3b591f; --active-bg:#e2f1cc;
-  --warn:#84521e; --warn-bg:#f3e9d8; --brand-ink:#182119;
+  color-scheme:light;
+  --pd-font-body:"PD Body", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --pd-font-eyebrow:"PD Eyebrow", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  --ease-in-out:cubic-bezier(.77,0,.175,1);
+  --paper:#f2f3ec; --card:#fdfdf9; --well:#ebede4; --ink:#151a12; --muted:#566151; --faint:#8a9385;
+  --hairline:rgba(21,26,18,.09); --hairline-strong:rgba(21,26,18,.15);
+  --button:#fdfdf9; --button-hover:#f0f2e9;
+  --accent:#d4fa75; --accent-hover:#cbf562; --accent-ink:#141c0f; --accent-edge:rgba(62,94,16,.30);
+  --good:#3d6912; --good-bg:#e3f1c9; --good-dot:#74bd1c; --switch-on:#4c8614;
+  --warn:#7c4e17; --warn-bg:#f4e8d4; --warn-dot:#e0922b;
+  --idle:#5b6257; --idle-bg:#e6e8e0; --idle-dot:#a2a99c;
+  --focus:#3d6912; --mark:#1b2416;
+  --toast:#1b2116; --toast-ink:#f2f5ec; --toast-muted:rgba(242,245,236,.66);
+  --shadow:0 0 0 1px var(--hairline), 0 1px 2px rgba(21,26,18,.04), 0 8px 18px -12px rgba(21,26,18,.20);
+  --raise:0 0 0 1px var(--hairline-strong), 0 1px 1px rgba(21,26,18,.04);
 }
 @media (prefers-color-scheme:dark) {
-  :root {--ink:#edf2e6;--muted:#aab8a2;--line:#3b4636;--paper:#20271f;--card:#283026;
-         --active:#ccf389;--active-bg:#38492e;--warn:#f5cda2;--warn-bg:#493d31}
+  :root:not(.figma-light) {
+    color-scheme:dark;
+    --paper:#161914; --card:#1f231c; --well:#1a1d17; --ink:#eef2e7; --muted:#a3ac9b; --faint:#727b6c;
+    --hairline:rgba(238,242,231,.075); --hairline-strong:rgba(238,242,231,.13);
+    --button:#262b22; --button-hover:#2e3429;
+    --accent:#d4fa75; --accent-hover:#ddff8a; --accent-ink:#141c0f; --accent-edge:rgba(0,0,0,.45);
+    --good:#d4fa75; --good-bg:rgba(212,250,117,.10); --good-dot:#b4ea48; --switch-on:#9fd93a;
+    --warn:#f2c88c; --warn-bg:rgba(242,200,140,.10); --warn-dot:#efa548;
+    --idle:#a3ac9b; --idle-bg:rgba(238,242,231,.06); --idle-dot:#6b7366;
+    --focus:#d4fa75; --mark:#252e1f;
+    --toast:#eef2e7; --toast-ink:#151a12; --toast-muted:rgba(21,26,18,.62);
+    --shadow:0 0 0 1px var(--hairline), inset 0 1px 0 rgba(255,255,255,.025), 0 10px 22px -14px rgba(0,0,0,.7);
+    --raise:0 0 0 1px var(--hairline-strong), inset 0 1px 0 rgba(255,255,255,.035);
+  }
 }
-.figma-dark {color-scheme:dark;--ink:#edf2e6;--muted:#aab8a2;--line:#3b4636;--paper:#20271f;--card:#283026;
-             --active:#ccf389;--active-bg:#38492e;--warn:#f5cda2;--warn-bg:#493d31}
-.figma-light {color-scheme:light;--ink:#192115;--muted:#52624f;--line:#d1d9c9;--paper:#f3f5ed;--card:#fbfcf7;--active:#3b591f;--active-bg:#e2f1cc;--warn:#84521e;--warn-bg:#f3e9d8}
+:root.figma-dark {
+  color-scheme:dark;
+  --paper:#161914; --card:#1f231c; --well:#1a1d17; --ink:#eef2e7; --muted:#a3ac9b; --faint:#727b6c;
+  --hairline:rgba(238,242,231,.075); --hairline-strong:rgba(238,242,231,.13);
+  --button:#262b22; --button-hover:#2e3429;
+  --accent:#d4fa75; --accent-hover:#ddff8a; --accent-ink:#141c0f; --accent-edge:rgba(0,0,0,.45);
+  --good:#d4fa75; --good-bg:rgba(212,250,117,.10); --good-dot:#b4ea48; --switch-on:#9fd93a;
+  --warn:#f2c88c; --warn-bg:rgba(242,200,140,.10); --warn-dot:#efa548;
+  --idle:#a3ac9b; --idle-bg:rgba(238,242,231,.06); --idle-dot:#6b7366;
+  --focus:#d4fa75; --mark:#252e1f;
+  --toast:#eef2e7; --toast-ink:#151a12; --toast-muted:rgba(21,26,18,.62);
+  --shadow:0 0 0 1px var(--hairline), inset 0 1px 0 rgba(255,255,255,.025), 0 10px 22px -14px rgba(0,0,0,.7);
+  --raise:0 0 0 1px var(--hairline-strong), inset 0 1px 0 rgba(255,255,255,.035);
+}
 * {box-sizing:border-box}
-body {margin:0;background:var(--paper);color:var(--ink);font:12px/1.4 Inter,-apple-system,BlinkMacSystemFont,sans-serif}
-main {padding:16px}
+html {background:var(--paper)}
+body {margin:0;background:var(--paper);color:var(--ink);font-family:var(--pd-font-body);font-synthesis:none;-webkit-font-smoothing:antialiased}
+::selection {background:rgba(212,250,117,.6);color:#141c0f}
 [hidden] {display:none!important}
-header,.brand,.actions,.row,.footer,.file-meta {display:flex;align-items:center}
-header,.row,.footer {justify-content:space-between;gap:10px}
-.brand {gap:8px;font-size:15px;letter-spacing:-.6px;font-weight:750}
-.mark {position:relative;display:block;width:27px;height:27px;flex:none;border-radius:8px;background:#25301f}
+p {margin:0}
+main {display:grid;gap:12px;padding:14px 16px 16px}
+.sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* Header */
+header {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
+.brand {display:flex;align-items:center;gap:10px;min-width:0}
+.brand .soft {color:var(--muted)}
+.mark {position:relative;display:block;width:28px;height:28px;flex:none;border-radius:8px;background:var(--mark);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07),0 1px 2px rgba(0,0,0,.16)}
 .mark i,.mark b {position:absolute;width:9px;height:14px;border:2px solid var(--accent);border-radius:5px;transform:rotate(38deg)}
-.mark i {left:7px;top:9px}.mark b {left:12px;top:4px}
-.brand small {font-size:12px;font-weight:500;color:var(--muted);letter-spacing:-.1px}
-#status {display:inline-flex;align-items:center;gap:6px;max-width:50%;padding:3px 8px;border-radius:12px;color:var(--warn);background:var(--warn-bg);font-size:11px;font-weight:650}
-#status::before {content:'';width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
-#status.online {background:var(--active-bg);color:var(--active)}
-.card {margin-top:13px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.file-info {padding:13px 14px 12px}
-.file-meta {gap:6px;color:var(--muted);font-size:11px}
-#id-copy {margin-left:auto;min-height:21px;line-height:1;padding:3px 5px;flex:none;color:var(--muted);font:10px ui-monospace,Menlo,monospace;border-radius:4px}
+.mark i {left:7px;top:9px} .mark b {left:12px;top:4px}
+#status {display:inline-flex;align-items:center;gap:7px;flex:none;height:26px;padding:0 11px 0 9px;border-radius:999px;color:var(--warn);background:var(--warn-bg);white-space:nowrap;transition:color .2s ease,background-color .2s ease}
+#status::before {content:'';width:7px;height:7px;flex:none;border-radius:50%;background:var(--warn-dot);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn-dot) 22%,transparent);transition:background-color .2s ease}
+#status.online {color:var(--good);background:var(--good-bg)}
+#status.online::before {background:var(--good-dot);box-shadow:0 0 0 3px color-mix(in srgb,var(--good-dot) 24%,transparent)}
+.is-paused #status {color:var(--warn);background:var(--warn-bg)}
+.is-paused #status::before {background:var(--warn-dot);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn-dot) 22%,transparent)}
+.is-disconnected #status,.is-offline #status {color:var(--idle);background:var(--idle-bg)}
+.is-disconnected #status::before,.is-offline #status::before {background:var(--idle-dot);box-shadow:none}
+.is-working #status::before {animation:beat 1.2s var(--ease-in-out) infinite}
+.is-opening #status::before,.is-connecting #status::before,.is-reconnecting #status::before,.is-pairing #status::before {animation:breathe 1.6s ease-in-out infinite}
+@keyframes beat {50% {transform:scale(.55)}}
+@keyframes breathe {50% {opacity:.3}}
+
+/* Surfaces */
+.card {background:var(--card);border:1px solid transparent;border-radius:14px;box-shadow:var(--shadow)}
+.kicker {color:var(--muted)}
+.file-info {padding:12px 16px 14px}
+.file-meta {display:flex;align-items:center;gap:6px;min-width:0;min-height:28px;color:var(--muted)}
+.file-meta .sep {opacity:.45}
 #editor {flex:none}
-#page {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#file {margin:4px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:26px;line-height:1.15;letter-spacing:-1.2px;font-weight:670}
-.metrics {display:grid;grid-template-columns:1fr 1fr;margin:0;border-top:1px solid var(--line)}
-.metrics div {padding:8px 14px 9px}
-.metrics div + div {border-left:1px solid var(--line)}
-dt {font-size:10px;color:var(--muted);font-weight:550}
-dd {font:600 15px/1.5 "SF Mono",ui-monospace,Menlo,monospace;letter-spacing:-.6px;margin:1px 0 0;font-variant-numeric:tabular-nums}
-.actions {gap:8px;margin-top:10px}
-button,input,textarea {font:inherit;color:inherit}
-button {min-height:32px;border:1px solid var(--line);border-radius:7px;background:transparent;padding:6px 10px;font-weight:600;cursor:pointer}
-button:disabled {opacity:.52;cursor:default}
-button:not(:disabled):hover {filter:brightness(.93)}
-button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible {outline:2px solid var(--active);outline-offset:2px}
-button.primary {color:var(--brand-ink);background:var(--accent);border-color:#93ae51}
-#check {flex:1}.subtle {color:var(--muted);font-weight:550}
-#message {font-size:11px;color:var(--muted);margin:8px 1px 0;overflow-wrap:anywhere}
-#pair {margin:10px 0 0} label {display:block;font-weight:650;margin-bottom:4px}
-#hint,#note,.manual-help {font-size:11px;color:var(--muted);margin:6px 0}
-input,textarea {border-radius:6px;border:1px solid var(--line);background:var(--card);padding:7px 9px}
-input {min-width:0;flex:1;letter-spacing:1px}
-details {margin-top:11px}
-summary {cursor:pointer;color:var(--muted);font-size:11px;font-weight:550;width:fit-content}
-textarea {width:100%;height:96px;resize:vertical;font:11px/1.4 ui-monospace,Menlo,monospace}
-#note {overflow-wrap:anywhere}
-#history {margin-top:10px;border-top:1px solid var(--line);padding-top:9px}
-#history-title {font-weight:600;font-size:11px}
+#page {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#id-copy {margin-left:auto;flex:none;min-height:26px;min-width:0;padding:0 8px;border-radius:7px;color:var(--muted);background:transparent;box-shadow:none}
+#id-copy::after {content:'';position:absolute;inset:-7px -4px}
+#file {margin:4px 0 0;overflow-wrap:anywhere;text-wrap:balance}
+#selection-line {display:flex;align-items:center;gap:9px;margin-top:8px;min-width:0;color:var(--muted);transition:color .2s ease}
+#selection {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#selection-line .dot {width:8px;height:8px;flex:none;margin-inline:1px;border-radius:2px;box-shadow:inset 0 0 0 1.5px var(--faint);transform:rotate(45deg) scale(.85);transition:transform .25s var(--ease-out),background-color .2s ease,box-shadow .2s ease}
+#selection-line.has {color:var(--ink)}
+#selection-line.has .dot {background:var(--good-dot);box-shadow:0 0 0 3px color-mix(in srgb,var(--good-dot) 22%,transparent);transform:rotate(45deg) scale(1)}
+.metrics {display:grid;grid-template-columns:1fr 1fr;margin:0;box-shadow:inset 0 1px 0 var(--hairline)}
+.metrics div {min-width:0;padding:10px 16px 12px}
+.metrics div + div {box-shadow:inset 1px 0 0 var(--hairline)}
+dt {color:var(--muted)}
+dd {margin:3px 0 0}
+
+/* Controls */
+/* Inherit type only where no role is set: unlayered rules would beat the pd.ui role layer. */
+:where(button,input,textarea,select):not([data-pd-ui]) {font:inherit}
+button,input,textarea,select {color:inherit}
+button {position:relative;display:inline-flex;align-items:center;justify-content:center;gap:.5em;min-height:var(--pd-ui-control-h);min-width:var(--pd-ui-target-min);padding:0 var(--pd-ui-control-px);border:1px solid transparent;border-radius:10px;background:var(--button);color:var(--ink);box-shadow:var(--raise);cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .16s var(--ease-out),background-color .15s ease,opacity .15s ease}
+button:active:not(:disabled) {transform:scale(.97)}
+button:disabled {opacity:.42;cursor:default}
+button.primary {background:var(--accent);color:var(--accent-ink);box-shadow:0 0 0 1px var(--accent-edge),inset 0 1px 0 rgba(255,255,255,.55),0 1px 2px rgba(40,62,8,.16)}
+button.quiet {background:transparent;box-shadow:none;color:var(--muted)}
+@media (hover:hover) and (pointer:fine) {
+  button:hover:not(:disabled) {background:var(--button-hover)}
+  button.primary:hover:not(:disabled) {background:var(--accent-hover)}
+  button.quiet:hover:not(:disabled) {background:var(--button-hover);color:var(--ink)}
+  summary:hover,.switch-row:hover {background:color-mix(in srgb,var(--button-hover) 70%,transparent)}
+}
+:focus-visible {outline:2px solid var(--focus);outline-offset:3px}
+summary:focus-visible,.switch-row:focus-within:has(:focus-visible) {outline-offset:-3px}
+.switch-row input:focus-visible {outline:none}
+.swap {display:inline-grid}
+.swap > * {grid-area:1/1;transition:opacity .15s ease,transform .25s var(--ease-out)}
+.swap .done {opacity:0;transform:translateY(5px)}
+.copied .swap > :first-child {opacity:0;transform:translateY(-5px)}
+.copied .swap .done {opacity:1;transform:none}
+#controls {display:grid;grid-template-columns:1fr auto;gap:8px}
+#operations {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:4px 4px 4px 14px;border-radius:12px;background:var(--well);box-shadow:inset 0 0 0 1px var(--hairline)}
+#activity {min-width:0;color:var(--muted);font-variant-numeric:tabular-nums}
+.is-working #activity {color:var(--ink)}
+#pause-file {flex:none}
+input:not([type=checkbox]),textarea,select {display:block;width:100%;min-width:0;min-height:var(--pd-ui-control-h);padding:0 12px;border:1px solid transparent;border-radius:10px;background:var(--well);box-shadow:inset 0 0 0 1px var(--hairline-strong)}
+textarea {height:112px;padding:10px 12px;resize:vertical}
+::placeholder {color:var(--faint);opacity:1}
+kbd {padding:1px 6px;border-radius:6px;background:var(--well);box-shadow:inset 0 -1px 0 var(--hairline-strong),0 0 0 1px var(--hairline);white-space:nowrap}
+label {display:block}
+
+/* Pairing */
+#approval,#pair {padding:14px 16px 16px}
+#approval-code {display:block;margin:10px 0 8px;color:var(--ink);white-space:nowrap}
+#approval .manual-help {color:var(--muted)}
+.approval-foot {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px}
+.waiting {display:flex;align-items:center;gap:8px;color:var(--muted)}
+.waiting::before {content:'';width:7px;height:7px;flex:none;border-radius:50%;background:var(--warn-dot);animation:breathe 1.6s ease-in-out infinite}
+#pair label {margin-bottom:8px}
+.field {display:grid;grid-template-columns:1fr auto;gap:8px}
+#code {font-variant-numeric:tabular-nums}
+#hint {margin-top:8px;color:var(--muted)}
+
+/* Selection request */
+#pick {padding:14px 16px 16px;box-shadow:0 0 0 1.5px var(--good-dot),0 12px 28px -16px color-mix(in srgb,var(--good-dot) 70%,transparent)}
+#pick .kicker {display:flex;align-items:center;gap:8px;color:var(--good)}
+#pick .kicker::before {content:'';width:7px;height:7px;border-radius:50%;background:var(--good-dot);animation:breathe 1.6s ease-in-out infinite}
+#pick-prompt {margin:8px 0 14px;overflow-wrap:anywhere}
+.choice {display:grid;grid-template-columns:1fr auto;gap:8px}
+
+/* Last bulk edit, shown like a toast */
+#history {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 8px 8px 14px;border-radius:12px;background:var(--toast);color:var(--toast-ink);box-shadow:0 10px 24px -12px rgba(0,0,0,.45)}
 #history > div {min-width:0}
-#history-info {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:10px;line-height:1.4;margin:1px 0 0}
-#revert {min-height:26px;font-size:11px;padding:3px 8px}
-select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:5px;font:inherit}
-#review-body {margin-top:7px}
-#review-count,#review-message,#target-manual label {font-size:11px;color:var(--muted)}
-#review-diffs {font:11px/1.45 ui-monospace,Menlo,monospace;overflow:auto;max-height:145px;white-space:pre-wrap;overflow-wrap:anywhere}
-#review-actions {display:flex;justify-content:flex-end;gap:5px}
-#review-actions button {font-size:11px;min-height:27px}
-#result {height:72px}
-#target-manual {margin-top:6px}
-#controls button {white-space:nowrap;padding-inline:8px}
-.job-row {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0} #job-list {font-size:11px;overflow-wrap:anywhere;max-height:155px;overflow:auto} .job-row button {flex:none;min-height:24px;padding:2px 7px;font-size:11px}
-#job-filter {width:100%;margin:6px 0;letter-spacing:normal} #jobs-prev,#jobs-next {min-height:24px;font-size:11px} .job-row span {white-space:pre-line}
-#operations {margin-top:7px;gap:8px} #activity {font-size:11px;color:var(--muted);overflow-wrap:anywhere} #pause-file {flex:none;min-height:25px;font-size:11px}
-#pick {padding:12px}
-#pick p {margin:0 0 8px;font-weight:600}
-#review-images {display:flex;gap:6px}
-#review-images figure {margin:6px 0;min-width:0;flex:1}
-#review-images img {width:100%;max-height:140px;object-fit:contain}
-#review-images figcaption,#watch-label {font-size:11px;color:var(--muted)}
-#review-links {display:flex;flex-wrap:wrap;gap:4px}
-#watch-label {display:block;margin-top:10px}
-#watch-label input {vertical-align:middle}
+#history-info {margin-top:2px;color:var(--toast-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#revert {flex:none;background:transparent;color:inherit;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--toast-ink) 24%,transparent)}
+@media (hover:hover) and (pointer:fine) {#revert:hover:not(:disabled) {background:color-mix(in srgb,var(--toast-ink) 10%,transparent)}}
+#message {padding:10px 12px;border-radius:10px;background:var(--well);color:var(--muted);overflow-wrap:anywhere}
+#target-manual label {margin-bottom:8px;color:var(--muted)}
+
+/* Drawers */
+.list {overflow:hidden}
+.list > :not([hidden]) ~ :not([hidden]) {border-top:1px solid var(--hairline)}
+#toggle {display:flex;justify-content:flex-start;width:100%;min-height:var(--pd-ui-row-min);padding:0 16px;border-width:1px 0 0;border-radius:0;background:transparent;box-shadow:none;color:var(--muted)}
+#toggle:active:not(:disabled) {transform:none;background:var(--button-hover)}
+.is-disconnected #toggle {color:var(--good)}
+summary {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:var(--pd-ui-row-min);padding:0 16px;cursor:pointer;list-style:none;user-select:none;-webkit-user-select:none;transition:background-color .15s ease}
+summary::-webkit-details-marker {display:none}
+summary::after {content:'';width:7px;height:7px;flex:none;margin-right:3px;border-right:1.5px solid var(--faint);border-bottom:1.5px solid var(--faint);transform:translateY(-2px) rotate(45deg);transition:transform .22s var(--ease-out)}
+details[open] > summary::after {transform:translateY(2px) rotate(225deg)}
+.drawer {display:grid;gap:10px;padding:2px 16px 16px}
+details[open] > .drawer {animation:reveal .24s var(--ease-out)}
+.switch-row {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:var(--pd-ui-row-min);padding:0 16px;cursor:pointer;transition:background-color .15s ease}
+.switch-row input {appearance:none;-webkit-appearance:none;position:relative;flex:none;width:38px;height:22px;margin:0;border-radius:999px;background:var(--hairline-strong);cursor:pointer;transition:background-color .2s ease}
+.switch-row input::before {content:'';position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.24),0 0 0 .5px rgba(0,0,0,.06);transition:transform .22s var(--ease-out)}
+.switch-row input:checked {background:var(--switch-on)}
+.switch-row input:checked::before {transform:translateX(16px)}
+.switch-row:active input::before {transform:scale(.92)}
+.switch-row:active input:checked::before {transform:translateX(16px) scale(.92)}
+#job-list {display:grid;max-height:300px;overflow:auto;overscroll-behavior:contain;color:var(--muted)}
+.job-row {display:flex;flex-wrap:wrap;row-gap:2px;padding:12px 0 6px;box-shadow:inset 0 -1px 0 var(--hairline)}
+.job-row:last-child {box-shadow:none}
+.job-row > span {flex:1 0 100%;white-space:pre-line;overflow-wrap:anywhere}
+.job-row > span::first-line {color:var(--ink)}
+/* Row actions read as quiet links but keep the full control height as their target. */
+.job-row button,#review-links button {max-width:100%;min-width:0;padding:0 10px;white-space:normal;background:transparent;box-shadow:none;color:var(--good)}
+.job-row button,#review-links button {margin:0 10px 0 -10px}
+.pager {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#review-body {display:grid;gap:10px}
+#review-count,#review-message {color:var(--muted);font-variant-numeric:tabular-nums}
+#review-diffs {margin:0;padding:12px;border-radius:10px;background:var(--well);box-shadow:inset 0 0 0 1px var(--hairline);max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#review-diffs:empty,#review-images:empty,#review-links:empty {display:none}
+#review-images {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#review-images figure {margin:0;min-width:0}
+#review-images figcaption {margin-bottom:6px;color:var(--muted)}
+#review-images img {display:block;width:100%;height:120px;object-fit:contain;border-radius:8px;background:var(--well);box-shadow:inset 0 0 0 1px var(--hairline)}
+#review-links {display:flex;flex-wrap:wrap}
+#review-actions {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#review-do {grid-column:1 / -1;order:-1}
+#offline .manual-help,#note {color:var(--muted);overflow-wrap:anywhere}
+.manual-help,#hint {text-wrap:pretty}
+#note:empty {display:none}
+#output {display:grid;gap:8px}
+#result {height:84px}
+
+/* Motion: transform and opacity only, ease-out on the way in, nothing on repeated keyboard work. */
+@keyframes enter {from {opacity:0;transform:translateY(6px)}}
+@keyframes pop {from {opacity:0;transform:translateY(4px) scale(.97)}}
+@keyframes reveal {from {opacity:0;transform:translateY(-4px)}}
+#message,#target-manual,#approval,#review-message,#output {animation:enter .26s var(--ease-out)}
+#history {animation:enter .36s var(--ease-out)}
+#pick {animation:pop .32s var(--ease-out)}
+@media (prefers-reduced-motion:reduce) {
+  @keyframes enter {from {opacity:0}}
+  @keyframes pop {from {opacity:0}}
+  @keyframes reveal {from {opacity:0}}
+  @keyframes beat {50% {opacity:.4}}
+  button:active:not(:disabled) {transform:none}
+  .swap > *,.swap .done,.copied .swap > :first-child {transform:none}
+}
+@media (forced-colors:active) {
+  #status::before,#selection-line .dot,.waiting::before,#pick .kicker::before {forced-color-adjust:none;background:CanvasText}
+  .switch-row input {border:1px solid CanvasText}
+  .switch-row input:checked {background:Highlight}
+}
 </style>
-<main id="panel">
+<main id="panel" class="is-opening" data-pd-density="compact" data-pd-ui="body">
 <header>
-  <div class="brand"><span class="mark" aria-hidden="true"><i></i><b></b></span><span>pitch.dog <small>bridge</small></span></div>
-  <span id="status" role="status" aria-live="polite">Opening</span>
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i><b></b></span><span data-pd-ui="panel-title">pitch.dog <span class="soft">bridge</span></span></div>
+  <span id="status" role="status" aria-live="polite" data-pd-ui="badge">Opening</span>
 </header>
+<section class="card" id="pick" hidden aria-live="polite">
+  <p class="kicker" data-pd-ui="badge">Selection request</p>
+  <p id="pick-prompt"></p>
+  <div class="choice"><button class="primary" id="pick-ok" data-pd-ui="action">Use current selection</button><button id="pick-cancel" data-pd-ui="action">Cancel</button></div>
+</section>
 <section class="card" aria-labelledby="file">
   <div class="file-info">
-    <div class="file-meta"><span id="editor">Figma</span><span aria-hidden="true">/</span><span id="page">—</span><button id="id-copy" title="Copy full connection ID" aria-label="Copy full connection ID" hidden></button></div>
-    <h1 id="file">Opening file…</h1>
+    <div class="file-meta" data-pd-ui="metadata"><span id="editor">Figma</span><span class="sep" aria-hidden="true">/</span><span id="page">—</span><button id="id-copy" data-pd-ui="code" title="Copy full connection ID" aria-label="Copy full connection ID" hidden></button></div>
+    <h1 id="file" data-pd-ui="section-title">Opening file…</h1>
+    <p id="selection-line" data-pd-ui="body-compact"><span class="dot" aria-hidden="true"></span><span class="sr">Selection: </span><span id="selection">Nothing selected</span></p>
   </div>
-  <dl class="metrics" id="metrics"><div><dt>Round trip</dt><dd id="latency">—</dd></div><div><dt>Last verified</dt><dd id="checked">—</dd></div></dl>
+  <dl class="metrics" id="metrics"><div><dt data-pd-ui="caption">Round trip</dt><dd id="latency" data-pd-ui="data">—</dd></div><div><dt data-pd-ui="caption">Last verified</dt><dd id="checked" data-pd-ui="data">—</dd></div></dl>
 </section>
-<div class="actions" id="controls" hidden><button class="primary" id="target" disabled>Copy target</button><button id="check" disabled>Test connection</button><button id="toggle" class="subtle">Disconnect</button></div>
-<div id="operations" class="row" hidden><span id="activity" role="status"></span><button id="pause-file">Pause edits</button></div>
-<section class="card" id="pick" hidden aria-live="polite"><p id="pick-prompt"></p>
-<button class="primary" id="pick-ok">Use current selection</button> <button id="pick-cancel">Cancel</button></section>
-<details id="job-drawer" hidden><summary>Job history</summary><input id="job-filter" aria-label="Filter job history" placeholder="Filter by task, agent or outcome"><div id="job-list" aria-live="polite"></div><div class="row"><button id="jobs-prev">Previous</button><button id="jobs-next">Next</button></div></details>
-<label id="watch-label"><input type="checkbox" id="watch-page"> Record changes on this page</label>
-<p id="message" aria-live="polite" hidden></p>
-<div id="target-manual" hidden><label for="target-text">Select and copy this target</label><textarea id="target-text" readonly></textarea></div>
-<form id="pair" hidden><label for="code">Pair this Mac</label><div class="row"><input id="code" placeholder="8-digit code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required><button class="primary">Pair</button></div><p id="hint">Your agent can approve this file. For a code, open Pair Figma.command.</p></form>
-<section id="history" class="row" aria-label="Last bulk edit" hidden><div><div id="history-title"></div><p id="history-info"></p></div><button id="revert">Revert</button></section>
-<details id="review" hidden><summary>Review bulk edits</summary>
-  <div id="review-body"><select id="review-choice" aria-label="Bulk edit to review" hidden></select>
-  <p id="review-count"></p><pre id="review-diffs" aria-label="Before and after values"></pre>
-  <div id="review-images"></div><div id="review-links"></div>
-  <div id="review-actions" hidden><button id="previous">Previous</button><button id="next">Next</button><button id="review-do" class="primary"></button></div>
-  <p id="review-message" role="status" hidden></p></div>
-</details>
-<details id="offline"><summary>Clipboard commands</summary>
-  <p class="manual-help">Paste an editing batch for this file. Press ⌘↵ to run.</p><textarea id="buffer" aria-label="Editing commands" spellcheck="false" placeholder='[{"op":"context"}]'></textarea>
-  <button id="apply" class="primary">Run in this file</button>
-  <div id="output" hidden><label for="result">Result</label><textarea id="result" readonly></textarea><button id="copy">Copy result</button></div>
-  <p id="note" role="status"></p>
-</details>
+<section class="card" id="approval" hidden aria-live="polite">
+  <p class="kicker" data-pd-ui="badge">Approve this file</p>
+  <code id="approval-code" data-pd-ui="page-title">———</code>
+  <p class="manual-help" data-pd-ui="caption">Run <kbd data-pd-ui="code">pitchdog approve</kbd> with this code on this Mac, or ask your agent to approve it.</p>
+  <div class="approval-foot"><span class="waiting" data-pd-ui="caption">Waiting for approval</span><button id="approval-copy" data-pd-ui="action"><span class="swap"><span>Copy command</span><span class="done" aria-hidden="true">Copied</span></span></button></div>
+</section>
+<form class="card" id="pair" hidden><label for="code" data-pd-ui="label">Or pair with an 8-digit code</label><div class="field"><input id="code" data-pd-ui="input" placeholder="8-digit code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required><button class="primary" data-pd-ui="action">Pair</button></div><p id="hint" data-pd-ui="caption">Open Pair Figma.command on this Mac to get a code.</p></form>
+<div id="controls" hidden><button class="primary" id="target" data-pd-ui="action" disabled><span class="swap"><span>Copy target</span><span class="done" aria-hidden="true">Copied</span></span></button><button id="check" data-pd-ui="action" disabled>Test connection</button></div>
+<div id="operations" hidden><span id="activity" role="status" data-pd-ui="caption"></span><button id="pause-file" data-pd-ui="action">Pause edits</button></div>
+<section id="history" aria-label="Last bulk edit" hidden><div><p id="history-title" data-pd-ui="label"></p><p id="history-info" data-pd-ui="caption"></p></div><button id="revert" data-pd-ui="action">Revert</button></section>
+<p id="message" aria-live="polite" data-pd-ui="caption" hidden></p>
+<div id="target-manual" hidden><label for="target-text" data-pd-ui="label">Select and copy this target</label><textarea id="target-text" data-pd-ui="code" readonly></textarea></div>
+<div class="card list">
+  <details id="job-drawer" hidden><summary data-pd-ui="label">Job history</summary><div class="drawer"><input id="job-filter" data-pd-ui="input" aria-label="Filter job history" placeholder="Filter by task, agent or outcome"><div id="job-list" aria-live="polite" data-pd-ui="caption"></div><div class="pager"><button id="jobs-prev" data-pd-ui="action">Previous</button><button id="jobs-next" data-pd-ui="action">Next</button></div></div></details>
+  <details id="review" hidden><summary data-pd-ui="label">Review bulk edits</summary>
+    <div class="drawer" id="review-body"><select id="review-choice" data-pd-ui="input" aria-label="Bulk edit to review" hidden></select>
+    <p id="review-count" data-pd-ui="caption"></p><pre id="review-diffs" data-pd-ui="code" aria-label="Before and after values"></pre>
+    <div id="review-images"></div><div id="review-links"></div>
+    <div id="review-actions" hidden><button id="previous" data-pd-ui="action">Previous</button><button id="next" data-pd-ui="action">Next</button><button id="review-do" class="primary" data-pd-ui="action"></button></div>
+    <p id="review-message" role="status" data-pd-ui="caption" hidden></p></div>
+  </details>
+  <label id="watch-label" class="switch-row"><span data-pd-ui="label">Record changes on this page</span><input type="checkbox" id="watch-page" role="switch"></label>
+  <details id="offline"><summary data-pd-ui="label">Clipboard commands</summary><div class="drawer">
+    <p class="manual-help" data-pd-ui="caption">Paste an editing batch for this file. Press <kbd data-pd-ui="code">⌘↵</kbd> to run.</p><textarea id="buffer" data-pd-ui="code" aria-label="Editing commands" spellcheck="false" placeholder='[{"op":"context"}]'></textarea>
+    <button id="apply" class="primary" data-pd-ui="action">Run in this file</button>
+    <div id="output" hidden><label for="result" data-pd-ui="label">Result</label><textarea id="result" data-pd-ui="code" readonly></textarea><button id="copy" data-pd-ui="action">Copy result</button></div>
+    <p id="note" role="status" data-pd-ui="caption"></p>
+  </div></details>
+  <button id="toggle" data-pd-ui="action" hidden>Disconnect</button>
+</div>
 </main>
 <script>
 const el = id => document.getElementById(id);
@@ -132,6 +335,18 @@ let meta={}, key, session, enabled=false, loopActive=false, generation=0;
 let sequence=0, waiting=false;
 const boot = /* BRIDGE_BOOT */ null;
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
+// Buttons made here carry the same type role as the ones in the markup.
+function action(text) {
+  const button=document.createElement('button');
+  button.setAttribute('data-pd-ui','action');button.textContent=text;
+  return button;
+}
+// A copy button swaps its label to Copied for a moment. The message line says the same for screen readers.
+function flash(button) {
+  button.classList?.add('copied');
+  clearTimeout(button.flashTimer);
+  button.flashTimer=setTimeout(()=>button.classList?.remove('copied'),1400);
+}
 function message(text='') {
   el('message').textContent=text;
   el('message').hidden=!text;
@@ -143,6 +358,7 @@ function status(text,online=false) {
   if (online && session) el('id-copy').textContent='#'+session.id.slice(0,8);
   el('status').className=online?'online':'';
   el('status').textContent=text;
+  el('panel').className='is-'+text.toLowerCase();
   el('check').disabled=!online || !!checking;
 }
 function clearCheck() {
@@ -174,12 +390,27 @@ async function verify(active) {
     }
   }
 }
+let selectionKey='', selectionTimer;
+function selectionText(selection) {
+  if (!selection || !selection.count) return 'Nothing selected';
+  const first=selection.layers[0];
+  return selection.count===1 ? first.name : first.name+' + '+(selection.count-1)+' more';
+}
 function showMeta(value) {
   meta=value;
   el('file').textContent=value.name;
   el('file').title=value.name;
   el('page').textContent=value.page;
   el('editor').textContent=({slides:'Figma Slides',figjam:'FigJam',figma:'Figma Design'})[value.editor] || value.editor;
+  el('selection').textContent=selectionText(value.selection);
+  el('selection-line').className=value.selection && value.selection.count?'has':'';
+  el('selection').title=value.selection && value.selection.count ? value.selection.layers.map(n=>n.name+' · '+n.type.toLowerCase()).join('\n') : '';
+  // Agents read the selection from the helper. Send changes now rather than at the next poll.
+  const next=JSON.stringify(value.selection || null);
+  if (next!==selectionKey) {
+    selectionKey=next;clearTimeout(selectionTimer);
+    selectionTimer=setTimeout(()=>{const active=session;if (active && enabled) api('/state',{...active,selection:meta.selection,page:meta.page}).catch(()=>{});},120);
+  }
 }
 async function api(path, data, timeout=6000) {
   const controller=new AbortController();
@@ -203,9 +434,9 @@ function canvas(commands,extra={}) {
 function pairForm() {
   enabled=false;
   el('pair').hidden=false;
-  el('controls').hidden=true;
+  el('controls').hidden=true;el('toggle').hidden=true;
   el('metrics').hidden=true;
-  clearCheck();status('Pairing');message('Waiting for approval on this Mac.');
+  clearCheck();status('Pairing');message('');
   if (!waiting) requestApproval();
 }
 async function requestApproval() {
@@ -217,7 +448,8 @@ async function requestApproval() {
       try {
         const auth=await api('/request-pair',{nonce,...meta},4000);
         if (auth.key && !key) {key=auth.key;post({type:'paired',key});start();break;}
-      } catch {if (!key) message('Cannot reach the local service. Clipboard commands are available.');}
+        if (auth.code) {el('approval').hidden=false;el('approval-code').textContent=auth.code;message('');}
+      } catch {if (!key) {el('approval').hidden=true;message('Cannot reach the local service. Clipboard commands are available.');}}
       if (!key) await pause(1500);
     }
   } finally {waiting=false;}
@@ -225,7 +457,7 @@ async function requestApproval() {
 function start() {
   if (!key) return pairForm();
   enabled=true;
-  el('pair').hidden=true;el('controls').hidden=false;el('metrics').hidden=false;el('toggle').textContent='Disconnect';message();
+  el('pair').hidden=true;el('approval').hidden=true;el('controls').hidden=false;el('toggle').hidden=false;el('metrics').hidden=false;el('toggle').textContent='Disconnect';message();
   if (!loopActive) loop();
 }
 let filePaused=false, working=null;
@@ -266,7 +498,7 @@ async function refreshJobs() {
       const duration=job.finished && job.started?' · '+((job.finished-job.started)/1000).toFixed(1)+'s':'';
       label.textContent=job.actor+' · '+job.state+'\n'+job.label+'\n'+time+duration+(job.resultAvailable===false?' · result expired':'');
       row.appendChild(label);
-      const button=document.createElement('button');
+      const button=action('');
       if (['queued','offered'].includes(job.state)) {
         button.textContent='Cancel';
         button.setAttribute('aria-label','Cancel queued job by '+job.actor);
@@ -283,8 +515,7 @@ async function refreshJobs() {
       const details=job.review;
       if (details) {
         for (const id of details.receipts) {
-          const open=document.createElement('button');
-          open.textContent='Review edit';
+          const open=action('Review edit');
           open.onclick=async ()=>{
             el('review').hidden=false;el('review').open=true;reviewOffset=0;
             await refreshReview();
@@ -296,8 +527,7 @@ async function refreshJobs() {
         }
         const ids=details.layers.filter(n=>n.op!=='delete').map(n=>n.id);
         if (ids.length) {
-          const reveal=document.createElement('button');
-          reveal.textContent='Show layers';
+          const reveal=action('Show layers');
           reveal.onclick=async ()=>{const r=await canvas([{op:'reveal',ids}]);message(r.ok?'Selected '+ids.length+' affected layers.':r.error);};
           row.appendChild(reveal);
         }
@@ -348,7 +578,7 @@ async function runPacket(active,job) {
           incoming[sha]=(await api('/asset',{...active,jobId:job.id,sha})).base64;
         }));
       }
-      result=await canvas(job.commands,{required:assets,incoming});
+      result=await canvas(job.commands,{required:assets,incoming,actor:job.actor});
     } catch(error) {result={ok:false,error:String(error.message || error)};}
     const reply={...active,jobId:job.id,result};
     let wire=JSON.stringify(reply);
@@ -377,7 +607,7 @@ async function loop() {
       try {
         if (!session) {
           status('Connecting');
-          const connected=await api('/connect',{...meta,protocol:3});
+          const connected=await api('/connect',{...meta,protocol:4});
           if (!enabled || version!==generation) {await api('/disconnect',connected); break;}
           session=connected;filePaused=false;paintActivity();
           clearCheck();
@@ -433,6 +663,12 @@ function copyText(text,button) {
   catch {return false;}
   finally {field.remove();button.focus();}
 }
+el('approval-copy').onclick=()=>{
+  const command='pitchdog approve '+el('approval-code').textContent;
+  const copied=copyText(command,el('approval-copy'));
+  if (copied) flash(el('approval-copy'));
+  message(copied?'Command copied. Paste it in Terminal on this Mac.':'Run '+command+' in Terminal on this Mac.');
+};
 el('id-copy').onclick=()=>{
   if (session) message(copyText(session.id,el('id-copy'))?'Connection ID copied.':session.id);
 };
@@ -446,6 +682,7 @@ el('target').onclick=async ()=>{
   const target={file:active.id,fileName:context.file.name,editor:context.file.editor,page:context.page,selection:context.selection};
   const text='Use pitch.dog bridge with this Figma target.\n'+JSON.stringify(target);
   const copied=copyText(text,el('target'));
+  if (copied) flash(el('target'));
   el('target-manual').hidden=copied;
   if (!copied) {el('target-text').value=text;el('target-text').select();}
   message(copied?'File and selection copied for your agent.':'Press ⌘C to copy the selected target.');
@@ -477,11 +714,14 @@ el('copy').onclick=()=>{
   try {copied=document.execCommand('copy');} catch {}
   el('note').textContent=copied?'Copied.':'Press ⌘C to copy.';
 };
-const propertyLabels={replaceText:'Text',fillColor:'Fill color',opacity:'Opacity',visible:'Visibility',name:'Layer name'};
+const propertyLabels={replaceText:'Text',fillColor:'Fill color',strokeColor:'Stroke color',fillToken:'Color token',fontSize:'Font size',cornerRadius:'Corner radius',opacity:'Opacity',visible:'Visibility',name:'Layer name'};
 const reviewPageSize=3;
 let reviewRevision=0, reviewOffset=0, reviewed=null, reviewBusy=false, reviewTimer;
+const hex=value=>'#'+['r','g','b'].map(k=>Math.round(value[k]*255).toString(16).padStart(2,'0')).join('').toUpperCase();
 function valueText(property,value) {
-  if (property==='fillColor') return '#'+['r','g','b'].map(k=>Math.round(value[k]*255).toString(16).padStart(2,'0')).join('').toUpperCase();
+  if (property==='fillColor' || property==='strokeColor') return hex(value);
+  if (property==='fillToken') return value.name || value.variable || value.color;
+  if (property==='fontSize' || property==='cornerRadius') return value+' px';
   if (property==='visible') return value?'Visible':'Hidden';
   if (property==='name' && typeof value==='object') return JSON.stringify(value.name)+(value.autoRename?' (automatic)':'');
   return JSON.stringify(value);
@@ -538,12 +778,11 @@ async function loadReviewPage() {
     (c.name || c.id)+(c.name?'  ·  '+c.id:'')+'\nBefore  '+valueText(plan.property,c.before)+'\nAfter   '+valueText(plan.property,c.after)
   ).join('\n\n');
   for (const change of plan.changes) {
-    const button=document.createElement('button');
-    button.textContent='Show '+(change.name || change.id);
+    const button=action('Show '+(change.name || change.id));
     button.onclick=async ()=>{const r=await canvas([{op:'reveal',ids:[change.id]}]);if (!r.ok) reviewMessage(r.error);};
     el('review-links').appendChild(button);
     if (!change.restored && ['applied','partiallyReverted'].includes(plan.state)) {
-      const revert=document.createElement('button');revert.textContent='Revert '+(change.name || change.id);
+      const revert=action('Revert '+(change.name || change.id));
       revert.onclick=async ()=>{
         revert.disabled=true;
         const r=await canvas([{op:'revert',id:plan.id,ids:[change.id]}]);
@@ -555,6 +794,7 @@ async function loadReviewPage() {
   if (plan.visual) for (const stage of ['before','after']) {
     const item=plan.visual[stage];if (!item) continue;
     const figure=document.createElement('figure'),label=document.createElement('figcaption');
+    label.setAttribute('data-pd-ui','badge');
     label.textContent=stage==='before'?'Before':'After';figure.appendChild(label);
     if (item.png) {const img=document.createElement('img');img.alt=label.textContent+' bulk edit';img.src='data:image/png;base64,'+item.png;figure.appendChild(img);}
     else label.textContent+=' · '+item.error;
@@ -636,5 +876,11 @@ window.onmessage=event=>{
   if (m.type==='meta') showMeta(m.meta);
   if (m.type==='result' && pending.has(m.request)) {pending.get(m.request)(m.result);pending.delete(m.request);}
 };
+// Closing the plugin frees this file's slot at once, so a reopened panel connects without waiting.
+if (typeof window.addEventListener==='function') window.addEventListener('pagehide',()=>{
+  const old=session;
+  if (!old || !key) return;
+  try {fetch(endpoint+'/disconnect',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify(old),credentials:'omit'});} catch {}
+});
 if (boot) {el('review').hidden=!boot.saved;showMeta(boot.meta);key=boot.key;start();} else {status('Offline');message('Reopen pitch.dog bridge to load this file.');}
 </script>

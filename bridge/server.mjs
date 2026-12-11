@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, randomInt, randomUUID, timingSafeEqual, createHash } from 'node:crypto';
-import { stateDir, socketPath, port, maxBytes, agent } from './shared.mjs';
+import { stateDir, socketPath, port, maxBytes, agent, version, atLeast, reads as readOps } from './shared.mjs';
 
 process.umask(0o077);
 fs.mkdirSync(stateDir, {recursive: true, mode: 0o700});
@@ -11,8 +11,16 @@ const keyFile = join(stateDir, 'device-key');
 if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, randomBytes(32).toString('hex'), {flag:'wx', mode:0o600});
 const key = fs.readFileSync(keyFile, 'utf8').trim();
 const files = new Map();
+// A reopened panel gets a new connection ID. Remember retired IDs by file key so an agent's earlier target keeps working.
+const retired = new Map();
+function retire(file) {
+  if (!file.fileKey) return;
+  retired.set(file.id,{fileKey:file.fileKey,at:Date.now()});
+  if (retired.size>512) retired.delete(retired.keys().next().value);
+}
 let pairing;
 const requests = new Map();
+const approvalAlphabet='23456789ABCDEFGHJKMNPQRSTVWXYZ';
 function openRequests() {
   for (const [id,r] of requests) if (Date.now()-r.seen>20000) requests.delete(id);
   return [...requests.values()];
@@ -85,6 +93,17 @@ function send(res, status, value) {
   res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
   res.end(JSON.stringify(value));
 }
+// The panel sets its type in the studio's own fonts. The helper serves the two governed files unchanged.
+const fonts = new Map();
+function sendFont(res, name) {
+  if (!fonts.has(name)) {
+    try {fonts.set(name, fs.readFileSync(new URL('./fonts/' + name + '.woff2', import.meta.url)));}
+    catch {fail(404, 'Font not installed. Run Install.command again.');}
+  }
+  const data = fonts.get(name);
+  res.writeHead(200, {'Content-Type':'font/woff2','Content-Length':data.length,'Cache-Control':'public, max-age=86400'});
+  res.end(data);
+}
 async function body(req) {
   if (req.method !== 'POST') fail(405, 'POST required');
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') fail(415, 'JSON required');
@@ -116,16 +135,43 @@ function addWaiter(file,job,res) {
   });
 }
 function info(file) {
-  return {id:file.id,name:file.name,editor:file.editor,page:file.page,protocol:file.protocol||1,version:file.version || null,fileKey:file.fileKey||null,paused:!!file.paused,
-    lastSeen:file.seen,busy:!!file.job,queued:file.queue.length,current:file.job?jobInfo(file.job.r):null,lastCheck:file.lastCheck||null};
+  return {id:file.id,short:file.id.slice(0,8),name:file.name,editor:file.editor,page:file.page,protocol:file.protocol||1,version:file.version || null,fileKey:file.fileKey||null,paused:!!file.paused,
+    lastSeen:file.seen,busy:!!file.job,queued:file.queue.length,current:file.job?jobInfo(file.job.r):null,lastCheck:file.lastCheck||null,
+    selection:file.selection || null};
 }
+// Selection arrives with each poll and on every change. Keep a bounded, plain summary.
+function readSelection(value) {
+  if (!value || typeof value!=='object' || !Array.isArray(value.layers)) return;
+  const layers=value.layers.slice(0,20).filter(n=>n && typeof n.id==='string').map(n=>({id:n.id.slice(0,160),type:String(n.type || '').slice(0,40),name:String(n.name || '').slice(0,200)}));
+  const count=Number.isInteger(value.count) && value.count>=layers.length ? value.count : layers.length;
+  return {count,layers};
+}
+const listing=()=>[...files.values()].map(f=>f.name+' ('+f.id.slice(0,8)+')').join(', ');
 function resolveFile(target) {
+  // With exactly one open file, a missing target means that file.
+  if (target===undefined || target===null || target==='') return files.size===1 ? files.values().next().value : undefined;
   if (files.has(target)) return files.get(target);
   if (typeof target!=='string') return;
   let field,value;
-  if (target.startsWith('name:')) {field='name';value=target.slice(5);}
-  else if (target.startsWith('key:')) {field='fileKey';value=target.slice(4);}
-  else {
+  if (target.startsWith('name:')) {
+    value=target.slice(5);
+    const exact=[...files.values()].filter(f=>f.name===value && value);
+    if (exact.length>1) fail(409,'Several open files are named '+JSON.stringify(value)+'. Use a connection ID: '+listing());
+    if (exact.length) return exact[0];
+    const loose=[...files.values()].filter(f=>value && f.name.toLowerCase().includes(value.toLowerCase()));
+    if (loose.length>1) fail(409,'Several open files match '+JSON.stringify(value)+': '+loose.map(f=>f.name+' ('+f.id.slice(0,8)+')').join(', '));
+    return loose[0];
+  }
+  if (target.startsWith('key:')) {field='fileKey';value=target.slice(4);}
+  else if (/^#?[0-9a-f-]{6,36}$/i.test(target)) {
+    const prefix=target.replace(/^#/,'').toLowerCase();
+    const live=[...files.values()].filter(f=>f.id.startsWith(prefix));
+    if (live.length>1) fail(409,'Ambiguous short ID. Use more characters: '+listing());
+    if (live.length) return live[0];
+    const old=retired.get(target);
+    if (!old) return;
+    field='fileKey';value=old.fileKey;
+  } else {
     let url;
     try {url=new URL(target);} catch {return;}
     if (url.protocol!=='https:' || !['www.figma.com','figma.com'].includes(url.hostname)) return;
@@ -136,6 +182,11 @@ function resolveFile(target) {
   const matches=[...files.values()].filter(f=>f[field]===value && value);
   if (matches.length>1) fail(409,'Ambiguous target. Copy the connection ID from the intended file.');
   return matches[0];
+}
+function missingFile(target) {
+  if (!files.size) return 'No Figma file is connected. Open pitch.dog bridge in the file and leave the panel open.';
+  if (target===undefined || target===null || target==='') return 'Several files are open. Choose one: '+listing();
+  return 'File is disconnected or the target did not match. Open files: '+listing();
 }
 function verifyFile(file) {
   if (file.paused || file.job?.r.state==='running' && file.job.restored) return Promise.reject(new Error('File is paused or recovering an edit'));
@@ -194,7 +245,7 @@ function drop(file,reason='File disconnected after dispatch. Inspect the canvas 
   file.paused=true;wake(file,{});
   for (const job of file.queue.slice()) finishJob(file,job,'cancelled',410,{error:'File disconnected before dispatch.'});
   if (file.job) {const ran=file.job.r.state==='running';finishJob(file,file.job,ran?'unknown':'cancelled',410,{error:ran?reason:'Closed before acknowledgement. No commands ran.'});}
-  files.delete(file.id);remove('sessions',file.id);
+  files.delete(file.id);remove('sessions',file.id);retire(file);
 }
 function cancelJob(r) {
   if (r.state==='cancelled') return;
@@ -231,9 +282,11 @@ const pluginHandler = handler(async (req, res) => {
     res.setHeader('Vary','Origin');
   }
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Private-Network':'true','Access-Control-Max-Age':'300'});
+    res.writeHead(204, {'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Private-Network':'true','Access-Control-Max-Age':'300'});
     return res.end();
   }
+  const font = req.method === 'GET' && /^\/fonts\/(pd-body-roman|pd-eyebrow-site)\.woff2$/.exec(req.url);
+  if (font) return sendFont(res, font[1]);
   const data = await body(req);
   if (req.url === '/request-pair') {
     if (typeof data.nonce!=='string' || !/^[0-9a-f]{64}$/.test(data.nonce) || !['figma','slides','figjam'].includes(data.editor)) fail(400,'Invalid pairing request');
@@ -242,12 +295,14 @@ const pluginHandler = handler(async (req, res) => {
     let entry=requests.get(id);
     if (!entry) {
       if (requests.size>=12) fail(429,'Too many pairing requests');
-      entry={id,editor:data.editor,name:String(data.name || '').slice(0,200),approved:false};
+      // The server picks the code, so a requester cannot grind for one that matches the real panel.
+      const code=Array.from({length:6},()=>approvalAlphabet[randomInt(approvalAlphabet.length)]).join('');
+      entry={id,code,editor:data.editor,name:String(data.name || '').slice(0,200),approved:false};
       requests.set(id,entry);
     }
     entry.seen=Date.now();
     if (entry.approved) {requests.delete(id);return send(res,200,{key});}
-    return send(res,200,{waiting:true});
+    return send(res,200,{waiting:true,code:entry.code.slice(0,3)+'-'+entry.code.slice(3)});
   }
   if (req.url === '/pair') {
     if (!pairing || pairing.until < Date.now() || pairing.attempts <= 0) fail(403, 'Generate a fresh pairing code on this Mac.');
@@ -260,12 +315,17 @@ const pluginHandler = handler(async (req, res) => {
   if (req.url === '/connect') {
     if (!['slides','figma','figjam'].includes(data.editor) || typeof data.name !== 'string') fail(400,'Missing editor or file name');
     expire();
-    if (data.fileKey && [...files.values()].some(f=>f.fileKey===data.fileKey)) fail(409,'This file already has a connected panel. Use the existing target.');
+    for (const f of [...files.values()]) {
+      if (!data.fileKey || f.fileKey!==data.fileKey) continue;
+      // A panel that closed without saying goodbye has no open poll. Let its reopened panel take over at once.
+      if (!f.poll && !f.job && Date.now()-f.seen>5000) drop(f,'Replaced by a reopened panel.');
+      else fail(409,'This file already has a connected panel. Use the existing target.');
+    }
     if (files.size >= capacity) fail(409,'Connection limit reached. Close a bridge panel to free one.');
     const file = {id:randomUUID(), secret:randomBytes(24).toString('hex'), name:data.name.slice(0,200), editor:data.editor, page:String(data.page || '').slice(0,200), seen:Date.now(), job:null, poll:null, queue:[]};
     file.fileKey=typeof data.fileKey==='string'?data.fileKey.slice(0,160):null;
     file.version=typeof data.version==='string'?data.version.slice(0,32):null;
-    file.protocol=[2,3].includes(data.protocol)?data.protocol:1;file.paused=false;trackSession(file);files.set(file.id,file);
+    file.protocol=[2,3,4].includes(data.protocol)?data.protocol:1;file.paused=false;file.selection=readSelection(data.selection);trackSession(file);files.set(file.id,file);
     return send(res,200,{id:file.id, secret:file.secret});
   }
   const file = files.get(data.id);
@@ -292,6 +352,8 @@ const pluginHandler = handler(async (req, res) => {
     cancelJob(r);return send(res,200,jobInfo(r));
   }
   if (req.url==='/state') {
+    const selection=readSelection(data.selection);if (selection) file.selection=selection;
+    if (typeof data.page === 'string') file.page = data.page.slice(0,200);
     if (typeof data.paused==='boolean') {file.paused=data.paused;trackSession(file);wake(file,{paused:file.paused});}
     return send(res,200,info(file));
   }
@@ -302,6 +364,7 @@ const pluginHandler = handler(async (req, res) => {
   if (req.url === '/check') return send(res,200,await verifyFile(file));
   if (req.url === '/poll') {
     if (typeof data.page === 'string') file.page = data.page.slice(0,200);
+    const selection=readSelection(data.selection);if (selection) file.selection=selection;
     if (typeof data.name === 'string' && data.name!==file.name) {file.name=data.name.slice(0,200);trackSession(file);}
     wake(file,{paused:file.paused});
     const poll = {res, timer:setTimeout(() => wake(file,{paused:file.paused}), 10000)};
@@ -325,12 +388,11 @@ const pluginHandler = handler(async (req, res) => {
 });
 const plugin = http.createServer(pluginHandler);
 
-const readOps=new Set(['context','read','children','query','slides','fonts','history','inspectPlan','export','audit','catalog','handoff','changes','selectionStatus']);
 const control = http.createServer(handler(async (req,res) => {
   const data = await body(req);
   if (req.url==='/resolve') {
     const file=resolveFile(data.file);
-    if (!file) fail(404,'File is disconnected or the target did not match. Use Copy target in the intended file.');
+    if (!file) fail(404,missingFile(data.file));
     return send(res,200,{id:file.id});
   }
   if (req.url==='/doctor') {
@@ -348,13 +410,14 @@ const control = http.createServer(handler(async (req,res) => {
       }
       return {...snapshot,health:state,lastCheck:f.lastCheck || null};
     }));
-    return send(res,200,{version:'4.0.0',capacity,files:result});
+    return send(res,200,{version,capacity,files:result});
   }
-  if (req.url === '/pending') return send(res,200,{requests:openRequests().map(({id,name,editor})=>({id,name,editor}))});
+  if (req.url === '/pending') return send(res,200,{requests:openRequests().map(({id,name,editor,seen})=>({id,name,editor,seen}))});
   if (req.url === '/approve') {
     openRequests();
-    const entry=requests.get(data.id);
-    if (!entry) fail(404,'Pairing request expired');
+    const code=String(data.id || data.code || '').toUpperCase().replace(/[^0-9A-Z]/g,'');
+    const entry=requests.get(data.id) || [...requests.values()].find(r=>r.code===code);
+    if (!entry) fail(404,'No waiting panel shows that code. Copy the code from the Figma panel.');
     entry.approved=true;
     return send(res,200,{approved:true});
   }
@@ -377,11 +440,11 @@ const control = http.createServer(handler(async (req,res) => {
     return send(res,200,putAsset(data.sha,data.base64,pinned));
   }
   if (req.url==='/history') {
-    const f=resolveFile(data.file) || (data.file?{id:data.file,fileKey:String(data.file).startsWith('key:')?data.file.slice(4):null}:null);
+    const f=data.file?resolveFile(data.file) || {id:data.file,fileKey:String(data.file).startsWith('key:')?data.file.slice(4):null}:null;
     return send(res,200,historyPage(f,data));
   }
   if (req.url==='/jobs') {
-    const filter=resolveFile(data.file)?.id || data.file;
+    const filter=data.file?resolveFile(data.file)?.id || data.file:null;
     const list=[...records.values()].filter(r=>(!filter || r.file===filter) && r.actor!=='Connection check');
     return send(res,200,{jobs:list.sort((a,b)=>b.queuedAt-a.queuedAt).slice(0,100).map(jobInfo)});
   }
@@ -403,21 +466,23 @@ const control = http.createServer(handler(async (req,res) => {
   const file=resolveFile(data.file);
   const identity=file?.id || data.file;
   const signature=digest(JSON.stringify(data.commands)).toString('hex');
-  const saved=recent.get(recordKey(identity,requestId));
+  // A retry can name the file by an older connection ID. Its receipt lives under the ID used at the time.
+  const saved=recent.get(recordKey(identity,requestId)) || recent.get(recordKey(data.file,requestId));
   if (saved) {
     if (saved.signature!==signature) fail(409,'This requestId already identifies a different batch');
+    const owner=files.get(saved.file);
     if (data.detach) {
-      if (!terminal(saved)) [file.job,...file.queue].find(j=>j?.r===saved).detached=true;
+      if (!terminal(saved)) [owner.job,...owner.queue].find(j=>j?.r===saved).detached=true;
       return send(res,200,jobInfo(saved));
     }
     if (terminal(saved)) return send(res,saved.status,resultOf(saved));
-    const job=[file.job,...file.queue].find(j=>j?.r===saved);
-    addWaiter(file,job,res);
+    const job=[owner.job,...owner.queue].find(j=>j?.r===saved);
+    addWaiter(owner,job,res);
     return;
   }
-  if (!file) fail(404,'Choose a currently connected file ID, exact name: target, or Figma URL.');
-  if (file.version!=='4.0.0' && data.commands.some(c=>c?.op==='revert' && c.ids!==undefined))
-    fail(409,'Reopen the v4 plugin before reverting individual layers.');
+  if (!file) fail(404,missingFile(data.file));
+  if (!atLeast(file.version,'4.0.0') && data.commands.some(c=>c?.op==='revert' && c.ids!==undefined))
+    fail(409,'Reopen the updated plugin before reverting individual layers.');
   if (file.queue.length>=16) fail(429,'File queue is full. Wait for existing requests.');
   const transient=!data.requestId && !data.detach && data.commands.every(c=>readOps.has(c?.op));
   if (!transient && records.size>=2048) fail(429,'Receipt capacity reached. Wait for a receipt to expire.');
