@@ -96,6 +96,7 @@ select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1p
   <div class="file-info">
     <div class="file-meta"><span id="editor">Figma</span><span aria-hidden="true">/</span><span id="page">—</span><button id="id-copy" title="Copy full connection ID" aria-label="Copy full connection ID" hidden></button></div>
     <h1 id="file">Opening file…</h1>
+    <p id="selection-line"><span class="dot" aria-hidden="true"></span><span class="sr">Selection: </span><span id="selection">Nothing selected</span></p>
   </div>
   <dl class="metrics" id="metrics"><div><dt>Round trip</dt><dd id="latency">—</dd></div><div><dt>Last verified</dt><dd id="checked">—</dd></div></dl>
 </section>
@@ -107,6 +108,7 @@ select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1p
 <label id="watch-label"><input type="checkbox" id="watch-page"> Record changes on this page</label>
 <p id="message" aria-live="polite" hidden></p>
 <div id="target-manual" hidden><label for="target-text">Select and copy this target</label><textarea id="target-text" readonly></textarea></div>
+<section id="approval" hidden aria-live="polite"><p>Approve this file on your Mac</p><code id="approval-code">———</code><p class="manual-help">Run <kbd>pitchdog approve</kbd> with this code, or ask your agent to. Or pair with an 8-digit code below.</p></section>
 <form id="pair" hidden><label for="code">Pair this Mac</label><div class="row"><input id="code" placeholder="8-digit code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required><button class="primary">Pair</button></div><p id="hint">Your agent can approve this file. For a code, open Pair Figma.command.</p></form>
 <section id="history" class="row" aria-label="Last bulk edit" hidden><div><div id="history-title"></div><p id="history-info"></p></div><button id="revert">Revert</button></section>
 <details id="review" hidden><summary>Review bulk edits</summary>
@@ -174,12 +176,26 @@ async function verify(active) {
     }
   }
 }
+let selectionKey='', selectionTimer;
+function selectionText(selection) {
+  if (!selection || !selection.count) return 'Nothing selected';
+  const first=selection.layers[0];
+  return selection.count===1 ? first.name : first.name+' + '+(selection.count-1)+' more';
+}
 function showMeta(value) {
   meta=value;
   el('file').textContent=value.name;
   el('file').title=value.name;
   el('page').textContent=value.page;
   el('editor').textContent=({slides:'Figma Slides',figjam:'FigJam',figma:'Figma Design'})[value.editor] || value.editor;
+  el('selection').textContent=selectionText(value.selection);
+  el('selection').title=value.selection && value.selection.count ? value.selection.layers.map(n=>n.name+' · '+n.type.toLowerCase()).join('\n') : '';
+  // Agents read the selection from the helper. Send changes now rather than at the next poll.
+  const next=JSON.stringify(value.selection || null);
+  if (next!==selectionKey) {
+    selectionKey=next;clearTimeout(selectionTimer);
+    selectionTimer=setTimeout(()=>{const active=session;if (active && enabled) api('/state',{...active,selection:meta.selection,page:meta.page}).catch(()=>{});},120);
+  }
 }
 async function api(path, data, timeout=6000) {
   const controller=new AbortController();
@@ -205,7 +221,7 @@ function pairForm() {
   el('pair').hidden=false;
   el('controls').hidden=true;
   el('metrics').hidden=true;
-  clearCheck();status('Pairing');message('Waiting for approval on this Mac.');
+  clearCheck();status('Pairing');message('');
   if (!waiting) requestApproval();
 }
 async function requestApproval() {
@@ -217,7 +233,8 @@ async function requestApproval() {
       try {
         const auth=await api('/request-pair',{nonce,...meta},4000);
         if (auth.key && !key) {key=auth.key;post({type:'paired',key});start();break;}
-      } catch {if (!key) message('Cannot reach the local service. Clipboard commands are available.');}
+        if (auth.code) {el('approval').hidden=false;el('approval-code').textContent=auth.code;message('');}
+      } catch {if (!key) {el('approval').hidden=true;message('Cannot reach the local service. Clipboard commands are available.');}}
       if (!key) await pause(1500);
     }
   } finally {waiting=false;}
@@ -225,7 +242,7 @@ async function requestApproval() {
 function start() {
   if (!key) return pairForm();
   enabled=true;
-  el('pair').hidden=true;el('controls').hidden=false;el('metrics').hidden=false;el('toggle').textContent='Disconnect';message();
+  el('pair').hidden=true;el('approval').hidden=true;el('controls').hidden=false;el('metrics').hidden=false;el('toggle').textContent='Disconnect';message();
   if (!loopActive) loop();
 }
 let filePaused=false, working=null;
@@ -348,7 +365,7 @@ async function runPacket(active,job) {
           incoming[sha]=(await api('/asset',{...active,jobId:job.id,sha})).base64;
         }));
       }
-      result=await canvas(job.commands,{required:assets,incoming});
+      result=await canvas(job.commands,{required:assets,incoming,actor:job.actor});
     } catch(error) {result={ok:false,error:String(error.message || error)};}
     const reply={...active,jobId:job.id,result};
     let wire=JSON.stringify(reply);
@@ -377,7 +394,7 @@ async function loop() {
       try {
         if (!session) {
           status('Connecting');
-          const connected=await api('/connect',{...meta,protocol:3});
+          const connected=await api('/connect',{...meta,protocol:4});
           if (!enabled || version!==generation) {await api('/disconnect',connected); break;}
           session=connected;filePaused=false;paintActivity();
           clearCheck();
@@ -477,11 +494,14 @@ el('copy').onclick=()=>{
   try {copied=document.execCommand('copy');} catch {}
   el('note').textContent=copied?'Copied.':'Press ⌘C to copy.';
 };
-const propertyLabels={replaceText:'Text',fillColor:'Fill color',opacity:'Opacity',visible:'Visibility',name:'Layer name'};
+const propertyLabels={replaceText:'Text',fillColor:'Fill color',strokeColor:'Stroke color',fillToken:'Color token',fontSize:'Font size',cornerRadius:'Corner radius',opacity:'Opacity',visible:'Visibility',name:'Layer name'};
 const reviewPageSize=3;
 let reviewRevision=0, reviewOffset=0, reviewed=null, reviewBusy=false, reviewTimer;
+const hex=value=>'#'+['r','g','b'].map(k=>Math.round(value[k]*255).toString(16).padStart(2,'0')).join('').toUpperCase();
 function valueText(property,value) {
-  if (property==='fillColor') return '#'+['r','g','b'].map(k=>Math.round(value[k]*255).toString(16).padStart(2,'0')).join('').toUpperCase();
+  if (property==='fillColor' || property==='strokeColor') return hex(value);
+  if (property==='fillToken') return value.name || value.variable || value.color;
+  if (property==='fontSize' || property==='cornerRadius') return value+' px';
   if (property==='visible') return value?'Visible':'Hidden';
   if (property==='name' && typeof value==='object') return JSON.stringify(value.name)+(value.autoRename?' (automatic)':'');
   return JSON.stringify(value);
@@ -636,5 +656,11 @@ window.onmessage=event=>{
   if (m.type==='meta') showMeta(m.meta);
   if (m.type==='result' && pending.has(m.request)) {pending.get(m.request)(m.result);pending.delete(m.request);}
 };
+// Closing the plugin frees this file's slot at once, so a reopened panel connects without waiting.
+if (typeof window.addEventListener==='function') window.addEventListener('pagehide',()=>{
+  const old=session;
+  if (!old || !key) return;
+  try {fetch(endpoint+'/disconnect',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify(old),credentials:'omit'});} catch {}
+});
 if (boot) {el('review').hidden=!boot.saved;showMeta(boot.meta);key=boot.key;start();} else {status('Offline');message('Reopen pitch.dog bridge to load this file.');}
 </script>

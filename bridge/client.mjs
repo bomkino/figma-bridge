@@ -3,46 +3,57 @@ import fs from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { agent } from './shared.mjs';
+import { agent, version } from './shared.mjs';
+import { instructions, loadGuide, extractImages, promptList, getPrompt } from './kit.mjs';
 
-const guide = fs.readFileSync(new URL('../COMMANDS.md',import.meta.url),'utf8');
+const guide = loadGuide(new URL('../COMMANDS.md',import.meta.url));
+const fileTarget={type:'string',description:'Optional with one open file. Otherwise a connection ID or its first 8 characters, name:Title, key:FILE_KEY, or a Figma file URL.'};
 const batchTool = {
-  name:'pitchdog_edit',
-  description:'Run 1–100 commands in an open file. For repeated changes use plan, apply and revert. Use pitchdog_guide for operation shapes. Different files run in parallel. Read before conflicting updates; use expect and a unique requestId for retries.',
-  inputSchema:{type:'object',properties:{file:{type:'string',description:'Exact open file connection ID from pitchdog_files'},commands:{type:'array',minItems:1,maxItems:100,items:{type:'object',properties:{op:{type:'string'}},required:['op'],additionalProperties:true}},requestId:{type:'string',description:'Optional unique batch key; reuse only for identical commands'}},required:['file','commands'],additionalProperties:false}
+  name:'pitchdog_edit',title:'Edit a Figma file',
+  description:'Run 1–100 commands in one open file as a single Figma undo step. Ops: context, read, children, query, create, update, move, clone, instance, setProperties, delete, svg, imageFill, select, focus, export, view, plan, inspectPlan, apply, revert, history, reveal, requestSelection, selectionStatus, slides, transition, fonts, script. For repeated changes use plan, then apply, then revert if needed. Use pitchdog_guide for shapes.',
+  inputSchema:{type:'object',properties:{file:fileTarget,commands:{type:'array',minItems:1,maxItems:100,items:{type:'object',properties:{op:{type:'string'}},required:['op'],additionalProperties:true}},requestId:{type:'string',description:'Optional unique batch key; reuse only for identical commands'}},required:['commands'],additionalProperties:false},
+  annotations:{destructiveHint:true,idempotentHint:false,openWorldHint:false}
 };
-const empty = {type:'object',properties:{},additionalProperties:false};
 const tools = [
-  {name:'pitchdog_files',description:'List connected Design and Slides files. Set verify to true for a fresh read from every open canvas.',inputSchema:{type:'object',properties:{diagnose:{type:'boolean',description:'Check service, pairing and panel health with a two-second canvas probe'},verify:{type:'boolean',description:'Perform a fresh round-trip check of each file'}},additionalProperties:false},annotations:{readOnlyHint:true}},
-  {name:'pitchdog_guide',description:'Read the command reference and examples for the local Figma plugin.',inputSchema:empty,annotations:{readOnlyHint:true}},
-  batchTool
+  {name:'pitchdog_files',title:'Open Figma files',description:'List open Design, Slides and FigJam files with each one\'s page and current selection. Set verify for a fresh canvas round trip, or diagnose for setup problems.',inputSchema:{type:'object',properties:{diagnose:{type:'boolean',description:'Check service, pairing and panel health with a two-second canvas probe'},verify:{type:'boolean',description:'Perform a fresh round-trip check of each file'}},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}},
+  {name:'pitchdog_guide',title:'Command guide',description:'Read the command reference. With no topic it lists topics; pass a topic for exact command shapes, or "all".',inputSchema:{type:'object',properties:{topic:{type:'string',description:'One of: '+guide.topics.map(t=>t.slug).join(', ')+', or all'}},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}},
+  batchTool,
+  {name:'pitchdog_view',title:'See the canvas',description:'Render the current selection, or chosen layer IDs, as images (up to 4, longest side maxSize px). Use it to look before and after visual edits. Slides fall back to the focused slide.',
+    inputSchema:{type:'object',properties:{file:fileTarget,ids:{type:'array',minItems:1,maxItems:4,items:{type:'string'}},maxSize:{type:'integer',minimum:64,maximum:2048,description:'Longest side in pixels. Default 1024.'}},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
 ];
 const findTool={
-  name:'pitchdog_find',
-  description:'Search descendants in connected Figma Design files and Slides decks concurrently. Returns counts and compact samples for each file. Defaults to the active page of each connected file.',
+  name:'pitchdog_find',title:'Search open files',
+  description:'Search layers across open files concurrently. Returns exact counts and compact samples per file. Defaults to the active page. limit 0 returns counts only.',
   inputSchema:{type:'object',properties:{
-    files:{type:'array',minItems:1,maxItems:256,uniqueItems:true,items:{type:'string'},description:'Optional exact connection IDs'},
+    files:{type:'array',minItems:1,maxItems:256,uniqueItems:true,items:{type:'string'},description:'Optional file targets. Defaults to every open file.'},
     root:{type:'string',description:'Defaults to $page. Use $selection for each selected container, or a node ID for one file.'},
-    where:{type:'object',properties:{type:{type:'string'},name:{type:'string'},nameContains:{type:'string'},textContains:{type:'string'}},additionalProperties:false},
+    where:{type:'object',properties:{type:{type:'string',description:'Exact node type. Separate alternatives with |, e.g. RECTANGLE|ELLIPSE'},name:{type:'string'},nameContains:{type:'string'},textContains:{type:'string'},fillColor:{type:'string',description:'#RRGGBB of any visible solid fill'}},additionalProperties:false},
     fields:{type:'array',items:{type:'string'}},offset:{type:'integer',minimum:0,maximum:20000},
     limit:{type:'integer',minimum:0,maximum:500},skipInstances:{type:'boolean'}
-  },additionalProperties:false},annotations:{readOnlyHint:true}
+  },additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}
 };
 tools.push(findTool);
 const inspectionOps=['handoff','audit','catalog','changes','selectionStatus','inspectPlan'];
 const inspectTool={
-  name:'pitchdog_inspect',
-  description:'Read a compact handoff, audit token bindings, component identity and modes, resolve local assets, read a page change stream, or inspect a receipt. Explicit targets run concurrently. Node IDs belong to one file.',
+  name:'pitchdog_inspect',title:'Inspect and audit',
+  description:'Read-only. handoff: layers with layout, colors, typography, effects, tokens and component props. audit: count raw colors, detached text styles, off-brand fonts, small type, low contrast, placeholder copy, component identity, bindings and modes. catalog: variables with values, collections, local styles, components, or fonts in use. Also change streams, selection tickets and bulk-edit receipts. Runs across several files at once.',
   inputSchema:{type:'object',properties:{
-    files:{type:'array',minItems:1,maxItems:256,uniqueItems:true,items:{type:'string'}},
-    op:{enum:inspectionOps},options:{type:'object',description:'Operation options including root, rules, offset and limit. See pitchdog_guide.'}
-  },required:['files','op'],additionalProperties:false},annotations:{readOnlyHint:true}
+    files:{type:'array',minItems:1,maxItems:256,uniqueItems:true,items:{type:'string'},description:'Optional. Defaults to every open file, or the only one when options name a node.'},
+    op:{enum:inspectionOps},options:{type:'object',description:'Operation options including root, rules, kind, offset and limit. See pitchdog_guide topics handoff and audit.'}
+  },required:['op'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}
 };
 tools.push(inspectTool);
 async function inspectFiles({files,op,options={}}) {
   if (!inspectionOps.includes(op) || !options || Array.isArray(options) || typeof options!=='object') throw Error('Choose a read-only inspection and supply its options');
+  const single=options.id || options.stream || (options.root && !['$page','$selection'].includes(options.root));
+  if (files===undefined) {
+    const open=(await agent('/files')).files.map(f=>f.id);
+    if (!open.length) throw Error('No Figma file is connected. Open pitch.dog bridge in the file.');
+    if (single && open.length>1) throw Error('These options name a node in one file. Pass files with that file.');
+    files=open;
+  }
   if (!Array.isArray(files) || !files.length || files.length>256 || files.some(f=>typeof f!=='string')) throw Error('Choose explicit file targets');
-  if (files.length>1 && (options.id || options.stream || (options.root && !['$page','$selection'].includes(options.root)))) throw Error('An ID or stream belongs to a single file');
+  if (files.length>1 && single) throw Error('An ID or stream belongs to a single file');
   const {capacity}=await agent('/files');
   if (files.length>capacity) throw Error('Too many file targets');
   const targets=await Promise.all(files.map(async file=>{
@@ -70,7 +81,7 @@ async function searchFiles(args) {
   const commands=[{op:'query',where,root,fields,limit,offset,skipInstances}];
   const files=await Promise.all(ids.map(async id=>{
     let f=connected.find(item=>item.id===id);
-    if (!f && /^(?:https:\/\/|key:|name:)/.test(id)) {
+    if (!f) {
       try {const match=await agent('/resolve',{file:id});f=connected.find(item=>item.id===match.id);} catch(error) {return {file:id,error:error.message};}
     }
     if (!f) return {file:id,error:'File is disconnected'};
@@ -89,8 +100,9 @@ Object.assign(batchTool.inputSchema.properties,{
   timeoutMs:{type:'integer',minimum:1000,maximum:3600000}
 });
 batchTool.inputSchema.properties.file.description='Connection ID, exact name:Title, key:KEY, or Figma file URL';
-const jobsTool={name:'pitchdog_jobs',description:'List recent jobs, read a result, cancel a queued job, or pause/resume dispatch in one file.',
-  inputSchema:{type:'object',additionalProperties:false,properties:{action:{enum:['list','history','get','cancel','pause','resume']},file:{type:'string'},id:{type:'string'},search:{type:'string'},offset:{type:'integer',minimum:0}},required:['action']}};
+const jobsTool={name:'pitchdog_jobs',title:'Jobs and history',description:'List recent jobs, search the seven-day timeline, read a result, cancel a queued job, or pause/resume dispatch in one file.',
+  inputSchema:{type:'object',additionalProperties:false,properties:{action:{enum:['list','history','get','cancel','pause','resume']},file:{type:'string'},id:{type:'string'},search:{type:'string'},offset:{type:'integer',minimum:0}},required:['action']},
+  annotations:{destructiveHint:false,openWorldHint:false}};
 tools.push(jobsTool);
 async function manage({action,file,id,search,offset}) {
   if (action==='history') return agent('/history',{file,search,offset});
@@ -134,10 +146,10 @@ async function doctor() {
   let state;
   try {state=await agent('/doctor');} catch(error) {return {ok:false,service:'offline',next:'Run Install.command on this Mac.',error:error.message};}
   const pending=(await agent('/pending')).requests;
-  const report={service:'online',clientVersion:'4.0.0',helperVersion:state.version || 'older',capacity:state.capacity,files:state.files,pairing:pending.map(p=>({id:p.id,name:p.name}))};
+  const report={service:'online',clientVersion:version,helperVersion:state.version || 'older',capacity:state.capacity,files:state.files,pairing:pending.map(p=>({id:p.id,name:p.name}))};
   report.ok=report.helperVersion===report.clientVersion && state.files.every(f=>f.version===report.clientVersion) && state.files.length>0 && state.files.every(f=>['verified','busy'].includes(f.health));
   report.next=report.helperVersion!==report.clientVersion?'Run Install.command to update the local helper.':
-    state.files.some(f=>f.version!==report.clientVersion)?'Close and rerun the development plugin in the files showing an older panel.':pending.length?'Match the file, then run pitchdog approve REQUEST_ID.':
+    state.files.some(f=>f.version!==report.clientVersion)?'Close and rerun the development plugin in the files showing an older panel.':pending.length?'A panel is waiting for approval. Run pitchdog approve CODE with the code shown in that Figma panel.':
     !state.files.length?'Open pitch.dog bridge in the Figma file and leave the panel open.':
     state.files.some(f=>!f.protocol || f.protocol<2)?'Reopen the updated development plugin to use job and asset features.':
     state.files.some(f=>f.paused)?'Resume edits in the paused file when ready.':
@@ -146,15 +158,22 @@ async function doctor() {
   return report;
 }
 
+async function view({file,ids,maxSize}={}) {
+  const reply=await agent('/run',{file,actor:peerName,commands:[{op:'view',ids,maxSize}]});
+  if (!reply.ok) throw Error(reply.error);
+  return reply.results[0];
+}
 let peerName='Agent';
 const supported = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
 async function rpc(msg) {
   if (msg.jsonrpc !== '2.0' || msg.id === undefined) return;
   const reply = {jsonrpc:'2.0',id:msg.id};
   try {
-    if (msg.method === 'initialize') {peerName=String(msg.params?.clientInfo?.name || 'Agent').slice(0,80);reply.result = {protocolVersion:supported.includes(msg.params?.protocolVersion)?msg.params.protocolVersion:supported[0],capabilities:{tools:{}},serverInfo:{name:'pitch.dog bridge',version:'4.0.0'},instructions:'Use pitchdog_inspect for handoff and design-system audits, pitchdog_find for scoped discovery, and plan/apply/revert for guarded bulk edits. Read pitchdog_guide for command shapes.'};}
+    if (msg.method === 'initialize') {peerName=String(msg.params?.clientInfo?.name || 'Agent').slice(0,80);reply.result = {protocolVersion:supported.includes(msg.params?.protocolVersion)?msg.params.protocolVersion:supported[0],capabilities:{tools:{},prompts:{}},serverInfo:{name:'pitch.dog bridge',title:'pitch.dog bridge',version},instructions};}
     else if (msg.method === 'ping') reply.result = {};
     else if (msg.method === 'tools/list') reply.result = {tools};
+    else if (msg.method === 'prompts/list') reply.result = {prompts:promptList()};
+    else if (msg.method === 'prompts/get') reply.result = getPrompt(msg.params?.name,msg.params?.arguments);
     else if (msg.method === 'tools/call') {
       const {name,arguments:args={}} = msg.params;
       try {
@@ -162,19 +181,12 @@ async function rpc(msg) {
         if (name==='pitchdog_files') value=args.diagnose?await doctor():await agent('/files',{verify:args.verify===true});
         else if (name==='pitchdog_inspect') value=await inspectFiles(args);
         else if (name==='pitchdog_find') value=await searchFiles(args);
-        else if (name==='pitchdog_guide') value=guide;
+        else if (name==='pitchdog_guide') value=guide.read(args.topic);
         else if (name==='pitchdog_jobs') value=await manage(args);
         else if (name==='pitchdog_edit') value=await agent('/run',{...args,actor:args.actor || peerName});
+        else if (name==='pitchdog_view') value=await view(args);
         else throw Error('Unknown tool');
-        const content=[];
-        if (name==='pitchdog_edit') {
-          for (const item of value.results || []) {
-            if (item?.base64 && ['PNG','JPG'].includes(item.format)) {
-              content.push({type:'image',data:item.base64,mimeType:item.format==='PNG'?'image/png':'image/jpeg'});
-              delete item.base64;
-            }
-          }
-        }
+        const content=typeof value==='string'?[]:extractImages(value);
         content.unshift({type:'text',text:typeof value==='string'?value:JSON.stringify(value)});
         reply.result={content,isError:value?.ok===false};
       } catch(error) {reply.result={content:[{type:'text',text:error.message}],isError:true};}
@@ -182,6 +194,21 @@ async function rpc(msg) {
   } catch(error) {reply.error={code:-32602,message:error.message};}
   process.stdout.write(JSON.stringify(reply)+'\n');
 }
+const help=`pitch.dog bridge ${version}
+
+FILE is a connection ID or its first 8 characters, name:Title, key:FILE_KEY, a Figma URL,
+or . for the file pinned in this project folder.
+
+Connect     files · check · doctor · pair · pending · approve CODE · pin FILE · version
+Look        view [FILE] [out.png] [maxSize] · export FILE NODE out.png [scale]
+            find [JSON] · handoff|audit|catalog|changes FILE [JSON | @options.json]
+            snapshot FILE ROOT out.json · diff before.json after.json
+Edit        run FILE [JSON | @batch.json | -] [REQUEST_ID] · submit FILE @batch.json [ID]
+            script FILE script.js [--attach name=path] [--args JSON] [--as LABEL] [--detach]
+            asset PATH
+Jobs        jobs [FILE] · history [FILE] [SEARCH] · job ID · cancel ID · pause FILE · resume FILE
+Reference   guide [TOPIC | all]
+Agents      stdio  (Model Context Protocol server for Codex and Claude)`;
 const [command,rawTarget,input,requestId] = process.argv.slice(2);
 let file=rawTarget;
 function projectTarget() {
@@ -198,7 +225,7 @@ function projectTarget() {
   }
 }
 try {
-  if (file==='.' && ['run','submit','script','export','pause','resume','jobs','history','audit','handoff','catalog','changes','snapshot'].includes(command)) file=projectTarget();
+  if (file==='.' && ['run','submit','script','export','pause','resume','jobs','history','audit','handoff','catalog','changes','snapshot','view'].includes(command)) file=projectTarget();
   if (command==='pin') {
     const target=(await agent('/files')).files.find(f=>f.id===file);
     if (!target) throw Error('Choose an exact connection ID from pitchdog files.');
@@ -221,7 +248,7 @@ try {
     console.log(JSON.stringify(value,null,2));if (value.ok===false) process.exitCode=1;
   } else if (command==='export') {
     if (!file || !input || !requestId) throw Error('Usage: pitchdog export FILE NODE OUTPUT.png [scale]');
-    const format=requestId.split('.').pop().toUpperCase();
+    const format=({JPEG:'JPG'})[requestId.split('.').pop().toUpperCase()] || requestId.split('.').pop().toUpperCase();
     const reply=await agent('/run',{file,actor:'CLI export',commands:[{op:'export',id:input,format,scale:Number(process.argv[6] || 1)}]});
     if (!reply.ok) throw Error(reply.error);
     fs.writeFileSync(requestId,Buffer.from(reply.results[0].base64,'base64'),{flag:'wx'});
@@ -238,13 +265,29 @@ try {
   else if (command==='find') {
     const result=await searchFiles(JSON.parse(file || '{}'));
     console.log(JSON.stringify(result,null,2));if (!result.ok) process.exitCode=1;
-  } else if (command==='guide') console.log(guide);
+  } else if (command==='guide') console.log(guide.read(file));
+  else if (command==='version' || command==='--version') console.log(version);
+  else if (command==='view') {
+    // pitchdog view [FILE] [out.png] [maxSize]. Without an output path it prints the layer summary.
+    const result=await view({file:file==='-'?undefined:file,maxSize:requestId?Number(requestId):undefined});
+    const out=input && input!=='-'?input:null;
+    result.views.forEach((v,i)=>{
+      if (!out || !v.base64) return;
+      const path=result.views.length>1?out.replace(/(\.png)?$/i,'-'+(i+1)+'.png'):out;
+      fs.writeFileSync(path,Buffer.from(v.base64,'base64'),{flag:'wx'});v.saved=path;
+    });
+    for (const v of result.views) delete v.base64;
+    console.log(JSON.stringify(result,null,2));
+  }
   else if (command==='check') {
     const result=await agent('/files',{verify:true});
     console.log(JSON.stringify(result,null,2));
     if (!result.files.length || result.files.some(file=>!file.verified)) process.exitCode=1;
   }
-  else if (command==='approve') console.log(JSON.stringify(await agent('/approve',{id:file})));
+  else if (command==='approve') {
+    if (!file) throw Error('Usage: pitchdog approve CODE (the code shown in the Figma panel)');
+    console.log(JSON.stringify(await agent('/approve',{id:file})));
+  }
   else if (['files','pair','pending'].includes(command)) console.log(JSON.stringify(await agent('/'+command),null,2));
   else if (command==='run' || command==='submit') {
     if (!file) throw Error('Expected a file connection ID');
@@ -252,5 +295,5 @@ try {
     const result=await agent('/run',{file,commands:JSON.parse(raw),requestId,actor:process.env.PITCHDOG_ACTOR || 'CLI',detach:command==='submit'});
     console.log(JSON.stringify(result,null,2));
     if (result.ok===false) process.exitCode=1;
-  } else console.log('pitchdog files | snapshot FILE ROOT out.json | diff before.json after.json | handoff/audit/catalog/changes FILE [JSON | @options.json] | find [JSON] | check | pair | pending | approve REQUEST_ID | guide | run FILE_ID [JSON | @path | -] [REQUEST_ID] | submit FILE @batch.json [ID] | jobs [FILE] | history [FILE] [SEARCH] | job ID | cancel ID | pause FILE | resume FILE | doctor | pin FILE_ID | asset PATH | script FILE script.js | export FILE NODE out.png | stdio');
+  } else console.log(help);
 } catch(error) {console.error(error.message);process.exitCode=1;}
