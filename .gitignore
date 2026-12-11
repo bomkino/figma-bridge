@@ -1,5 +1,11 @@
-state/
-plugin/
+.DS_Store
 __pycache__/
 *.pyc
-.DS_Store
+node_modules/
+.env
+.env.*
+*.log
+*.sock
+device-key
+/state/
+.figma-bridge.json

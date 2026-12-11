@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>pitch.dog bridge</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink:#192115; --muted:#52624f; --line:#d1d9c9; --paper:#f3f5ed;
+  --card:#fbfcf7; --accent:#d4fa75; --active:#3b591f; --active-bg:#e2f1cc;
+  --warn:#84521e; --warn-bg:#f3e9d8; --brand-ink:#182119;
+}
+@media (prefers-color-scheme:dark) {
+  :root {--ink:#edf2e6;--muted:#aab8a2;--line:#3b4636;--paper:#20271f;--card:#283026;
+         --active:#ccf389;--active-bg:#38492e;--warn:#f5cda2;--warn-bg:#493d31}
+}
+.figma-dark {color-scheme:dark;--ink:#edf2e6;--muted:#aab8a2;--line:#3b4636;--paper:#20271f;--card:#283026;
+             --active:#ccf389;--active-bg:#38492e;--warn:#f5cda2;--warn-bg:#493d31}
+.figma-light {color-scheme:light;--ink:#192115;--muted:#52624f;--line:#d1d9c9;--paper:#f3f5ed;--card:#fbfcf7;--active:#3b591f;--active-bg:#e2f1cc;--warn:#84521e;--warn-bg:#f3e9d8}
+* {box-sizing:border-box}
+body {margin:0;background:var(--paper);color:var(--ink);font:12px/1.4 Inter,-apple-system,BlinkMacSystemFont,sans-serif}
+main {padding:16px}
+[hidden] {display:none!important}
+header,.brand,.actions,.row,.footer,.file-meta {display:flex;align-items:center}
+header,.row,.footer {justify-content:space-between;gap:10px}
+.brand {gap:8px;font-size:15px;letter-spacing:-.6px;font-weight:750}
+.mark {position:relative;display:block;width:27px;height:27px;flex:none;border-radius:8px;background:#25301f}
+.mark i,.mark b {position:absolute;width:9px;height:14px;border:2px solid var(--accent);border-radius:5px;transform:rotate(38deg)}
+.mark i {left:7px;top:9px}.mark b {left:12px;top:4px}
+.brand small {font-size:12px;font-weight:500;color:var(--muted);letter-spacing:-.1px}
+#status {display:inline-flex;align-items:center;gap:6px;max-width:50%;padding:3px 8px;border-radius:12px;color:var(--warn);background:var(--warn-bg);font-size:11px;font-weight:650}
+#status::before {content:'';width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
+#status.online {background:var(--active-bg);color:var(--active)}
+.card {margin-top:13px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.file-info {padding:13px 14px 12px}
+.file-meta {gap:6px;color:var(--muted);font-size:11px}
+#id-copy {margin-left:auto;min-height:21px;line-height:1;padding:3px 5px;flex:none;color:var(--muted);font:10px ui-monospace,Menlo,monospace;border-radius:4px}
+#editor {flex:none}
+#page {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#file {margin:4px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:26px;line-height:1.15;letter-spacing:-1.2px;font-weight:670}
+.metrics {display:grid;grid-template-columns:1fr 1fr;margin:0;border-top:1px solid var(--line)}
+.metrics div {padding:8px 14px 9px}
+.metrics div + div {border-left:1px solid var(--line)}
+dt {font-size:10px;color:var(--muted);font-weight:550}
+dd {font:600 15px/1.5 "SF Mono",ui-monospace,Menlo,monospace;letter-spacing:-.6px;margin:1px 0 0;font-variant-numeric:tabular-nums}
+.actions {gap:8px;margin-top:10px}
+button,input,textarea {font:inherit;color:inherit}
+button {min-height:32px;border:1px solid var(--line);border-radius:7px;background:transparent;padding:6px 10px;font-weight:600;cursor:pointer}
+button:disabled {opacity:.52;cursor:default}
+button:not(:disabled):hover {filter:brightness(.93)}
+button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible {outline:2px solid var(--active);outline-offset:2px}
+button.primary {color:var(--brand-ink);background:var(--accent);border-color:#93ae51}
+#check {flex:1}.subtle {color:var(--muted);font-weight:550}
+#message {font-size:11px;color:var(--muted);margin:8px 1px 0;overflow-wrap:anywhere}
+#pair {margin:10px 0 0} label {display:block;font-weight:650;margin-bottom:4px}
+#hint,#note,.manual-help {font-size:11px;color:var(--muted);margin:6px 0}
+input,textarea {border-radius:6px;border:1px solid var(--line);background:var(--card);padding:7px 9px}
+input {min-width:0;flex:1;letter-spacing:1px}
+details {margin-top:11px}
+summary {cursor:pointer;color:var(--muted);font-size:11px;font-weight:550;width:fit-content}
+textarea {width:100%;height:96px;resize:vertical;font:11px/1.4 ui-monospace,Menlo,monospace}
+#note {overflow-wrap:anywhere}
+#history {margin-top:10px;border-top:1px solid var(--line);padding-top:9px}
+#history-title {font-weight:600;font-size:11px}
+#history > div {min-width:0}
+#history-info {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:10px;line-height:1.4;margin:1px 0 0}
+#revert {min-height:26px;font-size:11px;padding:3px 8px}
+select {width:100%;padding:5px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:5px;font:inherit}
+#review-body {margin-top:7px}
+#review-count,#review-message,#target-manual label {font-size:11px;color:var(--muted)}
+#review-diffs {font:11px/1.45 ui-monospace,Menlo,monospace;overflow:auto;max-height:145px;white-space:pre-wrap;overflow-wrap:anywhere}
+#review-actions {display:flex;justify-content:flex-end;gap:5px}
+#review-actions button {font-size:11px;min-height:27px}
+#result {height:72px}
+#target-manual {margin-top:6px}
+#controls button {white-space:nowrap;padding-inline:8px}
+</style>
+<main id="panel">
+<header>
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i><b></b></span><span>pitch.dog <small>bridge</small></span></div>
+  <span id="status" role="status" aria-live="polite">Opening</span>
+</header>
+<section class="card" aria-labelledby="file">
+  <div class="file-info">
+    <div class="file-meta"><span id="editor">Figma</span><span aria-hidden="true">/</span><span id="page">—</span><button id="id-copy" title="Copy full connection ID" aria-label="Copy full connection ID" hidden></button></div>
+    <h1 id="file">Opening file…</h1>
+  </div>
+  <dl class="metrics" id="metrics"><div><dt>Round trip</dt><dd id="latency">—</dd></div><div><dt>Last verified</dt><dd id="checked">—</dd></div></dl>
+</section>
+<div class="actions" id="controls" hidden><button class="primary" id="target" disabled>Copy target</button><button id="check" disabled>Test connection</button><button id="toggle" class="subtle">Disconnect</button></div>
+<p id="message" aria-live="polite" hidden></p>
+<div id="target-manual" hidden><label for="target-text">Select and copy this target</label><textarea id="target-text" readonly></textarea></div>
+<form id="pair" hidden><label for="code">Pair this Mac</label><div class="row"><input id="code" placeholder="8-digit code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required><button class="primary">Pair</button></div><p id="hint">Your agent can approve this file. For a code, open Pair Figma.command.</p></form>
+<section id="history" class="row" aria-label="Last bulk edit" hidden><div><div id="history-title"></div><p id="history-info"></p></div><button id="revert">Revert</button></section>
+<details id="review" hidden><summary>Review bulk edits</summary>
+  <div id="review-body"><select id="review-choice" aria-label="Bulk edit to review" hidden></select>
+  <p id="review-count"></p><pre id="review-diffs" aria-label="Before and after values"></pre>
+  <div id="review-actions" hidden><button id="previous">Previous</button><button id="next">Next</button><button id="review-do" class="primary"></button></div>
+  <p id="review-message" role="status" hidden></p></div>
+</details>
+<details id="offline"><summary>Clipboard commands</summary>
+  <p class="manual-help">Paste an editing batch for this file. Press ⌘↵ to run.</p><textarea id="buffer" aria-label="Editing commands" spellcheck="false" placeholder='[{"op":"context"}]'></textarea>
+  <button id="apply" class="primary">Run in this file</button>
+  <div id="output" hidden><label for="result">Result</label><textarea id="result" readonly></textarea><button id="copy">Copy result</button></div>
+  <p id="note" role="status"></p>
+</details>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const post = data => parent.postMessage({pluginMessage:data},'*');
+const endpoint = 'http://localhost:47831';
+const pending = new Map();
+let meta={}, key, session, enabled=false, loopActive=false, generation=0;
+let sequence=0, waiting=false;
+const boot = /* BRIDGE_BOOT */ null;
+const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
+function message(text='') {
+  el('message').textContent=text;
+  el('message').hidden=!text;
+}
+function status(text,online=false) {
+  el('target').disabled=!online;
+  if (!online) el('target-manual').hidden=true;
+  el('id-copy').hidden=!online;
+  if (online && session) el('id-copy').textContent='#'+session.id.slice(0,8);
+  el('status').className=online?'online':'';
+  el('status').textContent=text;
+  el('check').disabled=!online || !!checking;
+}
+function clearCheck() {
+  checking=null;
+  el('latency').textContent='—';
+  el('checked').textContent='—';
+  el('check').textContent='Test connection';
+}
+let checking=null;
+async function verify(active) {
+  if (!active || checking===active) return;
+  checking=active;
+  el('check').textContent='Checking…';
+  el('check').disabled=true;
+  try {
+    const result=await api('/check',active,65000);
+    if (session!==active || !enabled) return;
+    el('latency').textContent=result.ms+' ms';
+    el('checked').textContent=new Date(result.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+    el('page').textContent=result.page;
+    message();
+  } catch (error) {
+    if (session===active && enabled) message('Check failed. '+error.message);
+  } finally {
+    if (checking===active) {
+      checking=null;
+      el('check').textContent='Test connection';
+      el('check').disabled=!enabled || !session || el('status').className!=='online';
+    }
+  }
+}
+function showMeta(value) {
+  meta=value;
+  el('file').textContent=value.name;
+  el('file').title=value.name;
+  el('page').textContent=value.page;
+  el('editor').textContent=value.editor==='slides'?'Figma Slides':'Figma Design';
+}
+async function api(path, data, timeout=6000) {
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeout);
+  try {
+    const headers={'Content-Type':'application/json'};
+    if (key && path!=='/pair') headers.Authorization='Bearer '+key;
+    const res=await fetch(endpoint+path,{method:'POST',headers,body:typeof data==='string'?data:JSON.stringify(data),signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error'});
+    const value=await res.json();
+    if (!res.ok) throw Object.assign(new Error(value.error||'Bridge error'),{status:res.status});
+    return value;
+  } finally {clearTimeout(timer);}
+}
+function canvas(commands) {
+  return new Promise(resolve=>{
+    const request=++sequence;
+    pending.set(request,resolve);
+    post({type:'run',request,commands});
+  });
+}
+function pairForm() {
+  enabled=false;
+  el('pair').hidden=false;
+  el('controls').hidden=true;
+  el('metrics').hidden=true;
+  clearCheck();status('Pairing');message('Waiting for approval on this Mac.');
+  if (!waiting) requestApproval();
+}
+async function requestApproval() {
+  waiting=true;
+  try {
+    const bytes=crypto.getRandomValues(new Uint8Array(32));
+    const nonce=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+    while (!key) {
+      try {
+        const auth=await api('/request-pair',{nonce,...meta},4000);
+        if (auth.key && !key) {key=auth.key;post({type:'paired',key});start();break;}
+      } catch {if (!key) message('Cannot reach the local service. Clipboard commands are available.');}
+      if (!key) await pause(1500);
+    }
+  } finally {waiting=false;}
+}
+function start() {
+  if (!key) return pairForm();
+  enabled=true;
+  el('pair').hidden=true;el('controls').hidden=false;el('metrics').hidden=false;el('toggle').textContent='Disconnect';message();
+  if (!loopActive) loop();
+}
+async function loop() {
+  loopActive=true;
+  const version=generation;
+  let backoff=300, failure=0, lastMeta=0;
+  try {
+    while(enabled && version===generation) {
+      try {
+        if (!session) {
+          status('Connecting');
+          const connected=await api('/connect',meta);
+          if (!enabled || version!==generation) {await api('/disconnect',connected); break;}
+          session=connected;
+          clearCheck();
+          status('Connected',true);message();
+          void verify(connected);
+        }
+        if (Date.now()-lastMeta>=10000) {post({type:'status'});lastMeta=Date.now();}
+        const active=session;
+        const packet=await api('/poll',{...active,...meta},15000);
+        if (packet.job) {
+          // Complete an already dispatched job even if the Disconnect button was clicked.
+          const result=await canvas(packet.job.commands);
+          const reply={...active,jobId:packet.job.id,result};
+          let wire=JSON.stringify(reply);
+          if (wire.length>11000000 || (wire.length>3000000 && new Blob([wire]).size>12000000)) {
+            reply.result={ok:false,error:'Result too large. Inspect the file and request a smaller read or export.'};
+            wire=JSON.stringify(reply);
+          }
+          for (let i=0;;i++) {
+            try {await api('/result',wire);break;}
+            catch(error) {if(error.status===409 || error.status===410) break;if(i===2 || error.status) throw error;await pause(150*(i+1));}
+          }
+          if (enabled && session===active) {
+            status('Connected',true);
+            if (!reply.result.ok) message(reply.result.error || 'The last command failed.');
+          }
+        } else if (failure) {status('Connected',true);message();}
+        backoff=300;failure=0;
+      } catch(error) {
+        if (!enabled || version!==generation) break;
+        if (error.status===401) {key=null;session=null;post({type:'paired',key:null});pairForm();break;}
+        if (error.status===410) {session=null;clearCheck();}
+        failure++;
+        status('Reconnecting');message(error.status===409?error.message:'Trying the local bridge again.');
+        await pause(backoff+Math.random()*100);
+        backoff=Math.min(4000,backoff*2);
+      }
+    }
+  } finally {
+    loopActive=false;
+    if (enabled && version!==generation) loop();
+  }
+}
+el('pair').onsubmit=async event=>{
+  event.preventDefault();
+  const code=el('code').value.trim();
+  el('pair').querySelector('button').disabled=true;
+  try {
+    const auth=await api('/pair',{code},5000);
+    key=auth.key;post({type:'paired',key});el('code').value='';start();
+  } catch(error) {message(error.status ? error.message : 'Cannot reach this Mac. Check the bridge or use clipboard commands.');}
+  finally {el('pair').querySelector('button').disabled=false;}
+};
+el('toggle').onclick=async ()=>{
+  if (!enabled) return start();
+  enabled=false;generation++;
+  const old=session;session=null;
+  el('toggle').textContent='Connect';clearCheck();status('Disconnected');message();
+  if (old) try {await api('/disconnect',old);} catch {}
+};
+el('check').onclick=()=>verify(session);
+function copyText(text,button) {
+  const field=document.createElement('textarea');
+  field.value=text;field.style.position='fixed';field.style.left='-10000px';
+  document.body.appendChild(field);
+  try {field.select();return document.execCommand('copy');}
+  catch {return false;}
+  finally {field.remove();button.focus();}
+}
+el('id-copy').onclick=()=>{
+  if (session) message(copyText(session.id,el('id-copy'))?'Connection ID copied.':session.id);
+};
+el('target').onclick=async ()=>{
+  const active=session;
+  if (!active || !enabled) return;
+  const reply=await canvas([{op:'context'}]);
+  if (active!==session || !enabled) return;
+  if (!reply.ok) {message(reply.error);return;}
+  const context=reply.results[0];
+  const target={file:active.id,fileName:context.file.name,editor:context.file.editor,page:context.page,selection:context.selection};
+  const text='Use pitch.dog bridge with this Figma target.\n'+JSON.stringify(target);
+  const copied=copyText(text,el('target'));
+  el('target-manual').hidden=copied;
+  if (!copied) {el('target-text').value=text;el('target-text').select();}
+  message(copied?'File and selection copied for your agent.':'Press ⌘C to copy the selected target.');
+};
+if (typeof ResizeObserver==='function') {
+  new ResizeObserver(entries=>post({type:'size',height:Math.ceil(el('panel').getBoundingClientRect().height)})).observe(el('panel'));
+}
+el('apply').onclick=async ()=>{
+  if (el('apply').disabled) return;
+  el('apply').disabled=true;
+  el('output').hidden=true;
+  try {
+    const commands=JSON.parse(el('buffer').value);
+    if (commands && !Array.isArray(commands) && commands.code) throw Error('Enter that code in Pair this Mac.');
+    if (!Array.isArray(commands)||!commands.length||commands.length>100) throw Error('Paste an array of 1–100 commands.');
+    const result=await canvas(commands);
+    el('result').value=JSON.stringify(result,null,2);
+    el('output').hidden=false;
+    el('note').textContent=result.ok?'Done. The result is ready to copy.':result.error;
+  } catch(error) {el('note').textContent=error.message;}
+  finally {el('apply').disabled=false;}
+};
+el('buffer').onkeydown=event=>{
+  if (event.key==='Enter' && (event.metaKey || event.ctrlKey)) {event.preventDefault();return el('apply').onclick();}
+};
+el('copy').onclick=()=>{
+  el('result').select();
+  let copied=false;
+  try {copied=document.execCommand('copy');} catch {}
+  el('note').textContent=copied?'Copied.':'Press ⌘C to copy.';
+};
+const propertyLabels={replaceText:'Text',fillColor:'Fill color',opacity:'Opacity',visible:'Visibility',name:'Layer name'};
+const reviewPageSize=3;
+let reviewRevision=0, reviewOffset=0, reviewed=null, reviewBusy=false, reviewTimer;
+function valueText(property,value) {
+  if (property==='fillColor') return '#'+['r','g','b'].map(k=>Math.round(value[k]*255).toString(16).padStart(2,'0')).join('').toUpperCase();
+  if (property==='visible') return value?'Visible':'Hidden';
+  if (property==='name' && typeof value==='object') return JSON.stringify(value.name)+(value.autoRename?' (automatic)':'');
+  return JSON.stringify(value);
+}
+function reviewMessage(text) {
+  el('review-message').textContent=text;
+  el('review-message').hidden=!text;
+}
+function clearReviewed() {
+  reviewed=null;
+  el('review-diffs').textContent='';
+  el('review-actions').hidden=true;
+  el('review-count').textContent='';
+}
+async function refreshReview() {
+  const revision=++reviewRevision;
+  clearTimeout(reviewTimer);
+  const select=el('review-choice'), prior=select.value;
+  clearReviewed();
+  if (!el('review').open) return;
+  const result=await canvas([{op:'history'}]);
+  if (revision!==reviewRevision || !el('review').open) return;
+  if (!result.ok) {reviewMessage(result.error);return;}
+  const history=result.results[0];
+  const options=history.map(plan=>{
+    const option=document.createElement('option');
+    option.value=plan.id;
+    const time=new Date(plan.createdAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    option.textContent=time+' · '+plan.rootName+' · '+propertyLabels[plan.property]+' · '+plan.state;
+    return option;
+  });
+  select.replaceChildren(...options);
+  select.hidden=!options.length;
+  if (!history.length) {reviewMessage('No recent bulk edits in this file.');return;}
+  const earliestExpiry=Math.min(...history.map(p=>p.expiresAt));
+  reviewTimer=setTimeout(refreshReview,Math.max(20,earliestExpiry-Date.now()+5));
+  if (prior && !history.some(p=>p.id===prior)) {
+    select.selectedIndex=-1;
+    reviewMessage('That edit has expired. Choose another edit to review.');return;
+  }
+  select.value=prior || history[0].id;
+  await loadReviewPage();
+}
+async function loadReviewPage() {
+  const revision=++reviewRevision, id=el('review-choice').value, offset=reviewOffset;
+  clearReviewed();
+  if (!id) return;
+  const result=await canvas([{op:'inspectPlan',id,offset,limit:reviewPageSize}]);
+  if (revision!==reviewRevision || !el('review').open) return;
+  if (!result.ok) {reviewMessage(result.error);return;}
+  const plan=result.results[0];
+  reviewed=plan;
+  el('review-diffs').textContent=plan.changes.map(c=>
+    (c.name || c.id)+(c.name?'  ·  '+c.id:'')+'\nBefore  '+valueText(plan.property,c.before)+'\nAfter   '+valueText(plan.property,c.after)
+  ).join('\n\n');
+  el('review-count').textContent=plan.changed?
+    (offset+1)+'–'+(offset+plan.changes.length)+' of '+plan.changed+' changed layers':'No values to change';
+  el('review-actions').hidden=false;
+  el('previous').hidden=plan.changed<=reviewPageSize;
+  el('next').hidden=plan.changed<=reviewPageSize;
+  el('previous').disabled=offset===0;
+  el('next').disabled=offset+plan.changes.length>=plan.changed;
+  el('review-do').hidden=!plan.changed || !['planned','applied'].includes(plan.state);
+  el('review-do').disabled=reviewBusy;
+  el('review-do').textContent=(plan.state==='planned'?'Apply to ':'Revert ')+plan.changed+' layer'+(plan.changed===1?'':'s');
+  reviewMessage('');
+}
+el('review').ontoggle=()=>{reviewOffset=0;return refreshReview();};
+el('review-choice').onchange=()=>{reviewOffset=0;return loadReviewPage();};
+el('previous').onclick=()=>{reviewOffset=Math.max(0,reviewOffset-reviewPageSize);return loadReviewPage();};
+el('next').onclick=()=>{reviewOffset+=reviewPageSize;return loadReviewPage();};
+el('review-do').onclick=async ()=>{
+  const plan=reviewed;
+  if (!plan || reviewBusy || !['planned','applied'].includes(plan.state)) return;
+  reviewBusy=true;
+  el('review-do').disabled=true;
+  try {
+    const op=plan.state==='planned'?'apply':'revert';
+    const result=await canvas([{op,id:plan.id,expectCount:plan.changed}]);
+    await refreshReview();
+    if (!result.ok) reviewMessage(result.error);
+  } finally {
+    reviewBusy=false;
+    el('review-do').disabled=false;
+  }
+};
+let lastEdit=null, expiryTimer=null;
+function showActivity(action) {
+  el('review').hidden=false;
+  if (el('review').open && !reviewBusy) void refreshReview();
+  if (action.state==='partial' && lastEdit && lastEdit.id===action.id) {el('history').hidden=true;lastEdit=null;}
+  if (!['applied','reverted'].includes(action.state)) return;
+  if (action.state==='reverted' && lastEdit && action.id!==lastEdit.id) return;
+  if (!action.count) return;
+  lastEdit=action;clearTimeout(expiryTimer);
+  el('history').hidden=false;
+  el('history-title').textContent=(propertyLabels[action.property] || action.property)+(action.state==='applied'?' changed':' restored');
+  el('history-info').textContent=action.count+' layer'+(action.count===1?'':'s')+' in '+action.rootName;
+  el('revert').hidden=action.state!=='applied';
+  el('revert').disabled=false;
+  expiryTimer=setTimeout(()=>{el('history').hidden=true;lastEdit=null;},Math.max(0,action.until-Date.now()));
+}
+el('revert').onclick=async ()=>{
+  const target=lastEdit;
+  if (!target || target.state!=='applied') return;
+  el('revert').disabled=true;
+  try {
+    const result=await canvas([{op:'revert',id:target.id}]);
+    if (!result.ok) message(result.error);
+    else message();
+  } finally {if (lastEdit===target) el('revert').disabled=false;}
+};
+window.onmessage=event=>{
+  if (!event.data || !event.data.pluginMessage) return;
+  if (event.source && event.source!==parent && event.source!==window.top && event.origin!=='https://www.figma.com' && event.origin!=='https://figma.com') return;
+  const m=event.data.pluginMessage;
+  if (m.type==='bulkActivity') showActivity(m);
+  if (m.type==='meta') showMeta(m.meta);
+  if (m.type==='result' && pending.has(m.request)) {pending.get(m.request)(m.result);pending.delete(m.request);}
+};
+if (boot) {showMeta(boot.meta);key=boot.key;start();} else {status('Offline');message('Reopen pitch.dog bridge to load this file.');}
+</script>
